@@ -7,7 +7,7 @@ Supports:
     and debuff-spark parents, enforces style-pink safety guards, and recommends debuff hint decks incl. R cards)
   - Grand Masters Champions Meeting Ace Building (--goal cm --cm-preset cm23|cm24)
   - MANT Fan Farming (--goal fan) with mandatory Fan Bonus % and fan/race/balance priorities
-  - Team Trials Wit/Score Maxxing (--goal tt) across all 5 distances
+  - Team Trials Score-maxxing (--goal tt) across all 5 distances
 
 Works for ANY account using umadump JSON exports:
   - card_data.json          (owned trainees)
@@ -27,7 +27,7 @@ Examples:
   # 4. CM23 (Pisces Cup - Nakayama 2000m) Ace for Mr. C.B.:
   python uma_legacy_optimizer-v2.py --data-dir . --goal cm --cm-preset cm23 --cm-style end --trainee "mr. c.b." --source borrow
 
-  # 5. MANT Fan Run (>=120% Fan Bonus mandatory) or Team Trials Witmaxxing:
+  # 5. MANT Fan Run (>=120% Fan Bonus mandatory) or Team Trials Score-maxxing:
   python uma_legacy_optimizer-v2.py --data-dir . --goal fan --fan-priority balance --source own
   python uma_legacy_optimizer-v2.py --data-dir . --goal tt --source own --tt-slot all
 """
@@ -35,14 +35,32 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import glob
 import itertools
 import json
 import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+# ---------------------------------------------------------------------------
+# Version & GitHub Self-Updater Configuration
+# ---------------------------------------------------------------------------
+__version__ = "2.1.0"
+GITHUB_REPO = "stellarica/uma-legacy-optimizer"
+SCRIPT_ASSET_NAME = "uma_legacy_optimizer.py"
+UPDATE_CHECK_TTL_SECONDS = 24 * 60 * 60
+UPDATE_CACHE_PATH = Path.home() / ".cache" / "uma_legacy_optimizer" / "update_check.json"
 
 try:
     import requests
@@ -72,6 +90,67 @@ TT_SLOTS = {
     "med":    ("Turf + Medium", 11, 0, 33, 4),
     "long":   ("Turf + Long",   11, 0, 34, 5),
     "dirt":   ("Dirt + Mile",   12, 1, 32, 3),
+}
+
+# Built-in dual-heal Long Umas that can run Guts templates on Long in GM TT6 (e.g., Base Super Creek)
+TT_LONG_DUAL_HEAL_CIDS = {104501}
+
+# Style-specific Savvy ○ white factor groups (guaranteed active green in TT)
+TT_STYLE_SAVVY_GROUP = {"front": 20152, "pace": 20153, "late": 20154, "end": 20155}
+
+# Cheap, consistent TT6 white spark factor groups (factor_id // 100)
+TT_WHITE_BASE_WEIGHTS: dict[int, float] = {
+    20043: 3.5,  # Focus (Strong Start bonus + cheap proc)
+    20001: 2.2,  # Right-Handed ○
+    20002: 2.2,  # Left-Handed ○
+    20013: 2.2,  # Standard Distance ○
+    20014: 2.0,  # Non-Standard Distance ○
+    20033: 2.0,  # Corner Adept ○
+    20036: 2.0,  # Straightaway Adept
+    20161: 2.2,  # Tail Held High
+    20166: 2.0,  # Playtime's Over!
+    20165: 1.8,  # Slipstream
+    20046: 1.8,  # Ramp Up
+    20072: 1.6,  # Up-Tempo
+}
+
+# Distance & style-aware GM TT6 borrow support priorities (verified against master.mdb)
+TT_BORROW_SUPPORTS: dict[str, dict[str, list[int]]] = {
+    "sprint": {
+        "front": [30112, 30028, 30134, 30137],
+        "pace":  [30130, 30028, 30134, 30137],
+        "late":  [30063, 30028, 30134, 30137],
+        "end":   [30063, 30028, 30134, 30137],
+        "auto":  [30112, 30130, 30063, 30028, 30134, 30137],
+    },
+    "mile": {
+        "front": [30053, 30028, 30134, 30137],
+        "pace":  [30053, 30126, 30028, 30134, 30137],
+        "late":  [30063, 30028, 30134, 30137],
+        "end":   [30063, 30028, 30134, 30137],
+        "auto":  [30053, 30126, 30063, 30028, 30134, 30137],
+    },
+    "dirt": {
+        "front": [30053, 30028, 30134, 30137],
+        "pace":  [30053, 30126, 30028, 30134, 30137],
+        "late":  [30063, 30028, 30134, 30137],
+        "end":   [30063, 30028, 30134, 30137],
+        "auto":  [30053, 30126, 30063, 30028, 30134, 30137],
+    },
+    "med": {
+        "front": [30016, 30120, 30032, 30028, 30134, 30137],
+        "pace":  [30016, 30120, 30032, 30028, 30134, 30137],
+        "late":  [30063, 30016, 30028, 30134, 30137],
+        "end":   [30016, 30063, 30028, 30134, 30137],
+        "auto":  [30016, 30120, 30032, 30063, 30028, 30134, 30137],
+    },
+    "long": {
+        "front": [30016, 30099, 30034, 30028, 30134, 30137],
+        "pace":  [30016, 30099, 30034, 30028, 30134, 30137],
+        "late":  [30099, 30016, 30034, 30028, 30134, 30137],
+        "end":   [30016, 30099, 30034, 30028, 30134, 30137],
+        "auto":  [30016, 30099, 30034, 30028, 30134, 30137],
+    },
 }
 
 STYLE_UNIQUE_BONUS = {
@@ -330,10 +409,19 @@ FALLBACK_SUPPORT_DB: dict[int, dict[str, Any]] = {
     30114: {"name": "[Ah, Such Majesty] Daiichi Ruby (SSR)",                "chara": 1085, "type": 2, "rb": 5,  "fan": 10, "sp": 0, "te": 10, "mood": 0,  "fb": 30, "prio": 50, "stat": 90,  "tt": 86,  "gm": 92,  "note": "Hesitant/Flustered/Subdued Front + Tether"},
     30020: {"name": "[Double Carrot Punch!] Biko Pegasus (SSR)",            "chara": 1054, "type": 0, "rb": 10, "fan": 20, "sp": 0, "te": 20, "mood": 0,  "fb": 25, "prio": 55, "stat": 94,  "tt": 90,  "gm": 96,  "note": "20% TE, 10% RB, 20% Fan"},
     30040: {"name": "[The Golden Age] Gold City (SSR Spd)",                 "chara": 1040, "type": 0, "rb": 5,  "fan": 15, "sp": 0, "te": 10, "mood": 30, "fb": 25, "prio": 35, "stat": 86,  "tt": 84,  "gm": 88,  "note": "Gold Keen Eye (564 Escapades combo)"},
+    30112: {"name": "[TT Ignition!] Twin Turbo (SSR Guts)",                 "chara": 1066, "type": 3, "rb": 0,  "fan": 0,  "sp": 0, "te": 0,  "mood": 0,  "fb": 25, "prio": 65, "stat": 90,  "tt": 92,  "gm": 94,  "note": "Sprint Front TT6 Guts (Giving It 1,000%!)"},
+    30130: {"name": "[To You] K.S.Miracle (SSR Guts)",                      "chara": 1093, "type": 3, "rb": 5,  "fan": 15, "sp": 0, "te": 0,  "mood": 50, "fb": 30, "prio": 65, "stat": 93,  "tt": 94,  "gm": 96,  "note": "Sprint Pace TT6 Guts (Neck and Neck)"},
+    30063: {"name": "[Warm Heart, Soft Steps] Ikuno Dictus (SSR Guts)",     "chara": 1063, "type": 3, "rb": 10, "fan": 20, "sp": 0, "te": 10, "mood": 0,  "fb": 30, "prio": 35, "stat": 91,  "tt": 95,  "gm": 96,  "note": "10% TE, 10% RB, cheap Late TT6 skills"},
+    30099: {"name": "[Beloved Orchid Bouquet] Ikuno Dictus (SSR Stam)",     "chara": 1063, "type": 1, "rb": 10, "fan": 20, "sp": 0, "te": 20, "mood": 30, "fb": 30, "prio": 0,  "stat": 94,  "tt": 96,  "gm": 99,  "note": "Scaling up to 20% TE, Long TT6 Stam"},
+    30053: {"name": "[Hands Up, Crook!] Taiki Shuttle (SSR Spd)",           "chara": 1010, "type": 0, "rb": 5,  "fan": 15, "sp": 1, "te": 10, "mood": 0,  "fb": 25, "prio": 50, "stat": 97,  "tt": 98,  "gm": 101, "note": "10% TE, Pow+SP Bonus, max-discount Mile hints"},
+    30126: {"name": "[To Winds Untraveled] Yamanin Zephyr (SSR Guts)",      "chara": 1078, "type": 3, "rb": 5,  "fan": 10, "sp": 1, "te": 15, "mood": 0,  "fb": 20, "prio": 35, "stat": 93,  "tt": 95,  "gm": 98,  "note": "15% TE, +1 SP, Pace Mile/Dirt TT6 Guts"},
+    30120: {"name": "[Pious Flame, Heavens Scorcher] Yaeno Muteki (SSR Guts)","chara": 1072, "type": 3, "rb": 5, "fan": 10, "sp": 0, "te": 10, "mood": 0,  "fb": 20, "prio": 0,  "stat": 90,  "tt": 92,  "gm": 94,  "note": "10% TE, Medium/generic Front+Pace hints"},
+    30032: {"name": "[Fiery Discipline] Yaeno Muteki (SSR Pow)",            "chara": 1072, "type": 2, "rb": 10, "fan": 15, "sp": 0, "te": 5,  "mood": 40, "fb": 20, "prio": 0,  "stat": 90,  "tt": 91,  "gm": 93,  "note": "10% RB, Medium/generic hints"},
+    30034: {"name": "[Happiness Just around the Bend] Rice Shower (SSR Pow)","chara": 1030, "type": 2, "rb": 5, "fan": 10, "sp": 0, "te": 10, "mood": 0,  "fb": 30, "prio": 50, "stat": 93,  "tt": 93,  "gm": 96,  "note": "10% TE, Stam Bonus, Swinging Maestro (Long Pow)"},
 }
 
 FALLBACK_BORROWS_FAN = [30054, 30086, 30010, 30020, 30107, 30028, 30016]
-FALLBACK_BORROWS_TT = [30101, 30010, 30097, 30052, 30028, 30107, 30016]
+FALLBACK_BORROWS_TT = [30028, 30134, 30137, 30016, 30053, 30063, 30099, 30112, 30130, 30126, 30120, 30032, 30034]
 FALLBACK_BORROWS_GM = [30028, 30077, 30134, 30137, 30101, 30107, 30010, 30097, 30016, 30086]
 FALLBACK_BORROWS_DEBUFF = [30137, 30114, 30054, 30090, 30023, 30040]
 
@@ -687,7 +775,13 @@ class GameCatalog:
             "is_borrow": is_borrow,
         }
 
-    def get_borrow_support_pool(self, goal: str, trainee_chara: int) -> list[dict[str, Any]]:
+    def get_borrow_support_pool(
+        self,
+        goal: str,
+        trainee_chara: int,
+        tt_slot: str = "mile",
+        tt_style: str = "auto",
+    ) -> list[dict[str, Any]]:
         if goal == "debuff":
             seen: dict[int, dict[str, Any]] = {}
             for sid in FALLBACK_BORROWS_DEBUFF:
@@ -719,6 +813,25 @@ class GameCatalog:
                     seen.setdefault(c["id"], c)
             return list(seen.values())
 
+        if goal == "tt":
+            seen = {}
+            slot_map = TT_BORROW_SUPPORTS.get(tt_slot, TT_BORROW_SUPPORTS["mile"])
+            prio_ids = slot_map.get(tt_style, slot_map["auto"])
+            for sid in prio_ids:
+                meta = FALLBACK_SUPPORT_DB.get(sid)
+                ch = self.support_meta[sid]["chara"] if sid in self.support_meta else (meta["chara"] if meta else -1)
+                if ch != trainee_chara:
+                    seen[sid] = self.evaluate_support_card(sid, lb=4, level=50, max_level=50, is_borrow=True)
+            if self.from_mdb:
+                all_ssrs = [
+                    self.evaluate_support_card(sid, lb=4, level=50, max_level=50, is_borrow=True)
+                    for sid, m in self.support_meta.items()
+                    if m["rarity"] == 3 and m["chara"] != trainee_chara
+                ]
+                for c in sorted(all_ssrs, key=lambda x: (x["gm"], x["te"], x["sp"]), reverse=True)[:8]:
+                    seen.setdefault(c["id"], c)
+            return list(seen.values())
+
         if self.from_mdb:
             all_ssrs = [
                 self.evaluate_support_card(sid, lb=4, level=50, max_level=50, is_borrow=True)
@@ -729,7 +842,7 @@ class GameCatalog:
                 by_fan = sorted(all_ssrs, key=lambda c: (c["fan"], c["rb"], c["stat"]), reverse=True)[:10]
                 by_rb = sorted(all_ssrs, key=lambda c: (c["rb"], c["fan"], c["stat"]), reverse=True)[:10]
                 return list({c["id"]: c for c in by_fan + by_rb}.values())
-            return sorted(all_ssrs, key=lambda c: (c["tt"], c["sp"], c["stat"]), reverse=True)[:14]
+            return sorted(all_ssrs, key=lambda c: (c["gm"], c["te"], c["sp"]), reverse=True)[:14]
 
         ids = FALLBACK_BORROWS_FAN if goal == "fan" else FALLBACK_BORROWS_TT
         return [
@@ -858,6 +971,7 @@ def recommend_support_deck(
     min_fan_bonus: int = 120,
     min_speed_cards: int = 1,
     tt_slot: str = "mile",
+    tt_style: str = "auto",
     cm_preset: str = "cm23",
     cm_style: str = "end",
     debuff_role: str = "end-drop",
@@ -870,7 +984,15 @@ def recommend_support_deck(
     if not eligible_owned:
         return None
 
-    borrow_pool = catalog.get_borrow_support_pool(goal, t_chara) if allow_borrow else []
+    eff_tt_style = tt_style
+    if goal == "tt" and eff_tt_style == "auto" and trainee_cid in catalog.uma_db:
+        eff_tt_style = catalog.uma_db[trainee_cid][3]
+
+    borrow_pool = (
+        catalog.get_borrow_support_pool(goal, t_chara, tt_slot=tt_slot, tt_style=eff_tt_style)
+        if allow_borrow
+        else []
+    )
 
     if goal == "debuff":
         # Grand Masters Debuffer Support Deck Recommender:
@@ -1161,28 +1283,63 @@ def recommend_support_deck(
                 try_gm_tpl(tpl_name, reqs, None)
         return best_gm
 
-    # --- Team Trials Witmaxxing ---
+    # --- Grand Masters TT6 Support Deck Recommender ---
+    growth = catalog.uma_db[trainee_cid][2] if trainee_cid in catalog.uma_db else (0, 0, 0, 0, 0)
+    spd_growth = growth[0]
+    wit_growth = growth[4]
+    is_long_dual_heal = trainee_cid in TT_LONG_DUAL_HEAL_CIDS
+
     if tt_slot == "long":
         templates = [
-            ("TT Witmax Long (1 Pal / 2 Spd / 2 Wit / 1 Stam)", {5: 1, 0: 2, 4: 2, 1: 1}),
-            ("TT Witmax Long (1 Grp / 2 Spd / 2 Wit / 1 Stam)", {6: 1, 0: 2, 4: 2, 1: 1}),
-            ("TT Witmax Long (2 Spd / 3 Wit / 1 Stam)",         {0: 2, 4: 3, 1: 1}),
+            ("GM TT6 Long (2 Spd / 1 Stam / 2 Wit / 1 Grp)", {0: 2, 1: 1, 4: 2, 6: 1}),
+            ("GM TT6 Long (1 Spd / 2 Stam / 2 Wit / 1 Grp)", {0: 1, 1: 2, 4: 2, 6: 1}),
+            ("GM TT6 Long Rice Pow (2 Spd / 1 Pow / 2 Wit / 1 Grp)", {0: 2, 2: 1, 4: 2, 6: 1}),
         ]
-    else:
+        if is_long_dual_heal:
+            templates.extend([
+                ("GM TT6 Long Dual-Heal (2 Spd / 1 Guts / 2 Wit / 1 Grp)", {0: 2, 3: 1, 4: 2, 6: 1}),
+                ("GM TT6 Long Dual-Heal Solo-Wit (2 Spd / 2 Guts / 1 Wit / 1 Grp)", {0: 2, 3: 2, 4: 1, 6: 1}),
+            ])
+        fallback_templates = [
+            ("GM TT6 Long Fallback (2 Spd / 2 Stam / 2 Wit)", {0: 2, 1: 2, 4: 2}),
+        ]
+    elif tt_slot == "med":
         templates = [
-            ("TT Witmax (1 Grp / 2 Spd / 3 Wit)",     {6: 1, 0: 2, 4: 3}),
-            ("TT Witmax (1 Pal / 2 Spd / 3 Wit)",     {5: 1, 0: 2, 4: 3}),
-            ("TT Witmax (1 Grp / 1 Spd / 4 Wit)",     {6: 1, 0: 1, 4: 4}),
-            ("TT Witmax (1 Pal / 1 Spd / 4 Wit)",     {5: 1, 0: 1, 4: 4}),
-            ("TT Witmax (2 Spd / 4 Wit — No Pal)",    {0: 2, 4: 4}),
+            ("GM TT6 Med (2 Spd / 1 Guts / 2 Wit / 1 Grp)", {0: 2, 3: 1, 4: 2, 6: 1}),
+            ("GM TT6 Med Solo-Wit (2 Spd / 2 Guts / 1 Wit / 1 Grp)", {0: 2, 3: 2, 4: 1, 6: 1}),
+            ("GM TT6 Med Stam (2 Spd / 1 Stam / 2 Wit / 1 Grp)", {0: 2, 1: 1, 4: 2, 6: 1}),
+        ]
+        if spd_growth >= 15:
+            templates.append(("GM TT6 Med 1-Spd (1 Spd / 2 Guts / 2 Wit / 1 Grp)", {0: 1, 3: 2, 4: 2, 6: 1}))
+        fallback_templates = [
+            ("GM TT6 Med Fallback (2 Spd / 1 Stam / 1 Guts / 2 Wit)", {0: 2, 1: 1, 3: 1, 4: 2}),
+        ]
+    else:  # sprint / mile / dirt
+        slot_tag = tt_slot.title()
+        templates = [
+            (f"GM TT6 {slot_tag} (2 Spd / 1 Guts / 2 Wit / 1 Grp)", {0: 2, 3: 1, 4: 2, 6: 1}),
+            (f"GM TT6 {slot_tag} Solo-Wit (2 Spd / 2 Guts / 1 Wit / 1 Grp)", {0: 2, 3: 2, 4: 1, 6: 1}),
+        ]
+        if spd_growth >= 15:
+            templates.append((f"GM TT6 {slot_tag} 1-Spd (1 Spd / 2 Guts / 2 Wit / 1 Grp)", {0: 1, 3: 2, 4: 2, 6: 1}))
+        fallback_templates = [
+            (f"GM TT6 {slot_tag} Fallback (2 Spd / 2 Guts / 2 Wit)", {0: 2, 3: 2, 4: 2}),
         ]
 
     by_type_owned: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for c in eligible_owned:
         by_type_owned[c["type"]].append(c)
     for t, lst in by_type_owned.items():
-        lst.sort(key=lambda c: (c["tt"] * 1.2 + c["sp"] * 18 + c["stat"] * 0.4), reverse=True)
+        lst.sort(key=lambda c: (c["gm"] + c.get("te", 0) * 0.9 + c["sp"] * 8.0 + c["rb"] * 0.4), reverse=True)
         by_type_owned[t] = lst[:5]
+
+    slot_borrow_map = TT_BORROW_SUPPORTS.get(tt_slot, TT_BORROW_SUPPORTS["mile"])
+    preferred_borrows = slot_borrow_map.get(eff_tt_style, slot_borrow_map["auto"])
+    preferred_borrow_bonus = {
+        sid: max(6.0, 22.0 - idx * 4.0)
+        for idx, sid in enumerate(preferred_borrows)
+        if sid not in (30134, 30137)
+    }
 
     best_tt: dict[str, Any] | None = None
 
@@ -1192,16 +1349,41 @@ def recommend_support_deck(
         tot_sp = sum(c["sp"] for c in cards6)
         tot_te = sum(c.get("te", 0) for c in cards6)
         tot_stat = sum(c["stat"] for c in cards6)
-        tot_tt = sum(c["tt"] for c in cards6)
+        tot_gm = sum(c["gm"] for c in cards6)
         wit_cnt = sum(1 for c in cards6 if c["type"] == 4)
-        pal_cnt = sum(1 for c in cards6 if c["type"] in (5, 6))
-        score = tot_tt * 1.15 + tot_sp * 18.0 + tot_stat * 0.35 + wit_cnt * 7.0 + pal_cnt * 12.0 + tot_rb * 0.3
+        stam_cnt = sum(1 for c in cards6 if c["type"] == 1)
+        guts_cnt = sum(1 for c in cards6 if c["type"] == 3)
+        ids = {c["id"] for c in cards6}
+
+        synergy = 0.0
+        if 30137 in ids:
+            synergy += 36.0
+        if 30134 in ids:
+            synergy += 24.0
+        if wit_cnt == 1:
+            if 30134 not in ids:
+                synergy -= 30.0
+            elif wit_growth >= 15:
+                synergy += 10.0
+            else:
+                synergy -= 4.0
+        for c in cards6:
+            bonus = preferred_borrow_bonus.get(c["id"], 0.0)
+            if bonus > 0.0 and (c["is_borrow"] or c.get("lb", 4) >= 3):
+                synergy += bonus
+        if tt_slot == "med" and legacy_stam_stars < 4 and stam_cnt >= 1:
+            synergy += 8.0
+        if tt_slot == "long" and is_long_dual_heal and guts_cnt >= 1:
+            synergy += 12.0
+
+        score = tot_gm + tot_te * 0.9 + tot_sp * 6.0 + tot_rb * 0.45 + tot_stat * 0.25 + synergy
+        ordered = sorted(cards6, key=lambda c: (c["is_borrow"], c["type"], -c["gm"]))
         return {
             "score": round(score, 1),
             "meets_min_fan": True,
             "min_fan_bonus": 0,
             "template": tpl_name,
-            "cards": sorted(cards6, key=lambda c: (c["is_borrow"], c["type"], -c["tt"])),
+            "cards": ordered,
             "total_rb": tot_rb,
             "total_fan": tot_fan,
             "total_sp": tot_sp,
@@ -1210,6 +1392,9 @@ def recommend_support_deck(
 
     def try_tt_template(tpl_name: str, reqs: dict[int, int], fixed_borrow: dict[str, Any] | None):
         nonlocal best_tt
+        if tt_slot == "long" and reqs.get(2, 0) > 0:
+            if not fixed_borrow or fixed_borrow["id"] != 30034:
+                return
         rem_reqs = dict(reqs)
         used_charas = set()
         if fixed_borrow:
@@ -1242,6 +1427,14 @@ def recommend_support_deck(
                 try_tt_template(tpl_name, reqs, bcard)
         else:
             try_tt_template(tpl_name, reqs, None)
+
+    if best_tt is None:
+        for tpl_name, reqs in fallback_templates:
+            if allow_borrow and borrow_pool:
+                for bcard in borrow_pool:
+                    try_tt_template(tpl_name, reqs, bcard)
+            else:
+                try_tt_template(tpl_name, reqs, None)
 
     return best_tt
 
@@ -1346,6 +1539,7 @@ def fetch_umamoe_borrows(
     cm_style: str = "end",
     debuff_role: str = "end-drop",
     debuff_focus: str = "speed",
+    tt_564: bool = False,
     data_dir: Path = Path("."),
     max_followers: int = 999,
     limit: int = 60,
@@ -1511,7 +1705,7 @@ def fetch_umamoe_borrows(
     elif goal == "cm":
         raw_parents = CM_PRESETS[cm_preset]["borrow_parents"].get(cm_style, CM_PRESETS[cm_preset]["borrow_parents"]["end"])
     else:
-        raw_parents = BORROW_PARENTS_TT
+        raw_parents = ([100702] + BORROW_PARENTS_TT) if tt_564 else BORROW_PARENTS_TT
 
     parent_ids = [pid for pid in raw_parents if _to_chara_id(pid) != trainee_chara]
 
@@ -1794,50 +1988,943 @@ def score_cm_combo(catalog: GameCatalog, trainee_cid: int, cm_preset: str, cm_st
     }
 
 
-def score_tt_combo(catalog: GameCatalog, trainee_cid: int, slot_key: str, p1: dict, p2: dict) -> dict | None:
+def score_tt_combo(
+    catalog: GameCatalog,
+    trainee_cid: int,
+    slot_key: str,
+    p1: dict,
+    p2: dict,
+    tt_style: str = "auto",
+    tt_564: bool = False,
+) -> dict | None:
     if not valid_trio(trainee_cid, p1, p2):
         return None
-    name, apts, growth, style = catalog.uma_db[trainee_cid]
+    name, apts, growth, default_style = catalog.uma_db[trainee_cid]
+    eff_style = default_style if tt_style == "auto" else tt_style
     slot_lbl, surf_pink, surf_idx, dist_pink, dist_idx = TT_SLOTS[slot_key]
     blues, pinks = combine_sparks(p1, p2)
 
     if upgraded_apt(apts[surf_idx], pinks.get(surf_pink, 0)) < 7 or upgraded_apt(apts[dist_idx], pinks.get(dist_pink, 0)) < 7:
         return None
+    if tt_style != "auto":
+        st_idx, st_pink = STYLE_APT_IDX[eff_style], STYLE_PINK_MAP[eff_style]
+        if upgraded_apt(apts[st_idx], pinks.get(st_pink, 0)) < 7:
+            return None
 
-    if slot_key == "long":
-        blue_score = blues.get(5, 0) * 4.5 + blues.get(2, 0) * 3.5 + blues.get(1, 0) * 3.0 + blues.get(3, 0) * 2.0 + blues.get(4, 0) * 1.0
+    spd_s = blues.get(1, 0)
+    sta_s = blues.get(2, 0)
+    pow_s = blues.get(3, 0)
+    gut_s = blues.get(4, 0)
+    wit_s = blues.get(5, 0)
+
+    if slot_key == "sprint":
+        blue_score = spd_s * 5.0 + pow_s * 3.8 + gut_s * 2.2 + wit_s * 1.8 + sta_s * 0.4
+    elif slot_key == "long":
+        blue_score = spd_s * 5.0 + sta_s * 4.2 + pow_s * 2.2 + wit_s * 1.8 + gut_s * 1.2
+    elif slot_key == "med":
+        med_sta_score = min(sta_s, 6) * 3.4 + max(0, sta_s - 6) * 1.2
+        blue_score = spd_s * 5.2 + med_sta_score + pow_s * 2.8 + wit_s * 1.8 + gut_s * 1.4
+    else:  # mile / dirt
+        blue_score = spd_s * 5.4 + pow_s * 3.2 + sta_s * 1.6 + wit_s * 1.8 + gut_s * 1.5
+
+    st_pink_id = STYLE_PINK_MAP[eff_style]
+    pink_s_score = pinks.get(dist_pink, 0) * 3.5 + pinks.get(surf_pink, 0) * 2.2 + pinks.get(st_pink_id, 0) * 0.8
+
+    tt_whites = dict(TT_WHITE_BASE_WEIGHTS)
+    tt_whites[TT_STYLE_SAVVY_GROUP[eff_style]] = 4.0
+    if slot_key == "dirt":
+        tt_whites[20016] = 2.6  # Wet Conditions ○
+        tt_whites[20015] = 2.2  # Firm Conditions ○
     else:
-        blue_score = blues.get(5, 0) * 5.2 + blues.get(1, 0) * 3.2 + blues.get(3, 0) * 2.5 + blues.get(2, 0) * 1.4 + blues.get(4, 0) * 1.0
+        tt_whites[20015] = 2.8  # Firm Conditions ○
+        tt_whites[20016] = 1.6  # Wet Conditions ○
 
-    pink_s_score = pinks.get(dist_pink, 0) * 3.5 + pinks.get(surf_pink, 0) * 2.0
-    white_score = (p1["whites_total"] + p2["whites_total"]) * 1.45
+    comb_w: dict[int, int] = defaultdict(int, p1.get("white_groups", {}))
+    for g, st in p2.get("white_groups", {}).items():
+        comb_w[g] += st
+    target_w_score = 0.0
+    matched_names = []
+    for g, w in tt_whites.items():
+        st = comb_w.get(g, 0)
+        if st > 0:
+            target_w_score += min(st, 6) * (w * 0.65)
+            matched_names.append(f"{catalog.factor_names.get(g, str(g))}({st}★)")
+    raw_white_score = (p1["whites_total"] + p2["whites_total"]) * 0.85
 
+    base_aff = catalog.pair_base_affinity(trainee_cid // 100, p1, p2)
     if p1["saddles"] and p2["saddles"]:
         shared_g1 = len(p1["saddles"] & p2["saddles"])
-        aff_score = shared_g1 * 0.9
+        aff_score = base_aff * 0.35 + shared_g1 * 1.0
     else:
         shared_g1 = 0
-        aff_score = ((p1["affinity_api"] or 0) + (p2["affinity_api"] or 0)) * 0.18
+        aff_score = base_aff * 0.35 + ((p1["affinity_api"] or 0) + (p2["affinity_api"] or 0)) * 0.16
 
-    growth_score = growth[4] * 1.5 + growth[0] * 0.8 + growth[2] * 0.4
-    uniq_map = STYLE_UNIQUE_BONUS.get(style, {})
-    uniq_score = (uniq_map.get(p1["card_id"], 0) + uniq_map.get(p2["card_id"], 0)) * 0.6
+    if slot_key == "long":
+        growth_score = growth[0] * 1.0 + growth[1] * 0.9 + growth[4] * 0.9
+    elif slot_key == "sprint":
+        growth_score = growth[0] * 1.0 + growth[2] * 0.8 + growth[4] * 0.8 + growth[3] * 0.5
+    else:
+        growth_score = growth[0] * 1.1 + growth[4] * 0.9 + growth[2] * 0.6
 
-    total = blue_score + pink_s_score + white_score + aff_score + growth_score + uniq_score
+    uniq_score = 0.0
+    if tt_564 and (p1["card_id"] == 100702 or p2["card_id"] == 100702):
+        uniq_score += 24.0
+
+    total = blue_score + pink_s_score + target_w_score + raw_white_score + aff_score + growth_score + uniq_score
     return {
         "score": round(total, 1),
         "trainee": name,
         "trainee_cid": trainee_cid,
         "p1": p1,
         "p2": p2,
-        "detail": f"{slot_lbl} | Spd+{growth[0]}% Wit+{growth[4]}%",
+        "detail": f"GM TT6 {slot_lbl} ({eff_style.title()}) | Spd+{growth[0]}% Wit+{growth[4]}%",
         "blues": fmt_sparks(blues, BLUE_NAMES),
         "pinks": fmt_sparks(pinks, PINK_NAMES),
-        "stam_stars": blues.get(2, 0),
+        "stam_stars": sta_s,
         "whites": p1["whites_total"] + p2["whites_total"],
         "shared_g1": shared_g1,
-        "matched_whites": [],
+        "matched_whites": matched_names[:8],
     }
+
+
+# ---------------------------------------------------------------------------
+# Grand Masters TT6 15-Uma Roster Optimizer Constants & Functions
+# ---------------------------------------------------------------------------
+# Innate TT6 gold skill scoring: skill_name -> (points, allowed_styles_or_None, allowed_slots_or_None)
+TT_ROSTER_GOLD_SKILL_SCORES: dict[str, tuple[float, set[str] | None, set[str] | None]] = {
+    "Concentration":            (16.0, None, None),
+    "Center Stage":             (11.0, None, None),
+    "Lane Legerdemain":         (10.0, None, None),
+    "Swinging Maestro":         (11.5, None, {"med", "long"}),
+    "Dazzling Disorientation":  (10.0, {"pace"}, None),
+    "The Bigger Picture":       (9.0,  {"late"}, None),
+    "Taking the Lead":          (9.5,  {"front"}, None),
+    "It's On!":                 (8.5,  None, None),
+    "Professor of Curvature":   (8.5,  None, None),
+    "Killer Tunes":             (8.0,  {"front", "pace"}, {"med"}),
+    "In Body and Mind":         (7.5,  None, None),
+    "Hard Worker":              (8.0,  None, None),
+    "Breath of Fresh Air":      (7.0,  None, {"med", "long"}),
+    "Race Planner":             (7.5,  {"pace"}, {"med", "long"}),
+    "Gourmand":                 (7.5,  {"pace"}, {"med", "long"}),
+    "Calm and Collected":       (7.0,  {"pace"}, {"med", "long"}),
+    "Cooldown":                 (8.0,  None, {"long"}),
+    "Go-Home Specialist":       (8.0,  {"end"}, {"med", "long"}),
+    "Unruffled":                (7.0,  None, {"med", "long"}),
+    "Changing Gears":           (7.5,  None, {"mile", "dirt"}),
+    "Turbo Sprint":             (7.0,  None, {"sprint"}),
+    "Adored by All":            (7.0,  None, {"sprint"}),
+    "Clairvoyance":             (6.0,  None, {"med"}),
+    "Trackblazer":              (7.0,  {"front"}, None),
+    "Blast Forward":            (7.0,  {"front"}, None),
+    "Reckless Charge":          (6.5,  {"front", "pace"}, {"mile", "dirt"}),
+    "Ambitious Breeze":         (7.0,  {"pace"}, {"mile", "dirt"}),
+    "Big-Sisterly":             (6.5,  {"pace"}, {"mile", "dirt"}),
+    "Step on the Gas!":         (6.5,  {"front"}, None),
+    "Furious Feat":             (6.5,  {"late"}, {"mile", "dirt"}),
+    "On Your Left!":            (6.0,  {"late"}, None),
+    "No Stopping Me!":          (5.5,  None, None),
+    "Soaring Steps":            (8.5,  {"end"}, {"med", "long"}),
+    "Beautiful Form":           (7.0,  {"end"}, {"med", "long"}),
+}
+
+# Fallback innate gold skills when master.mdb is unavailable or for post-mdb trainees: card_id -> [(name, need_rank)]
+TT_ROSTER_FALLBACK_GOLDS: dict[int, list[tuple[str, int]]] = {
+    100101: [("Gourmand", 3), ("In Body and Mind", 5)],
+    100201: [("Concentration", 3), ("Taking the Lead", 5)],
+    100401: [("Changing Gears", 3), ("Step on the Gas!", 5)],
+    100501: [("Big-Sisterly", 3), ("Race Planner", 5)],
+    100701: [("The Coast Is Clear!", 3), ("Go-Home Specialist", 5)],
+    100801: [("Breath of Fresh Air", 3), ("Furious Feat", 5)],
+    100901: [("Killer Tunes", 3), ("Race Planner", 5)],
+    101101: [("Dominator", 3), ("On Your Left!", 5)],
+    101401: [("Clairvoyance", 3), ("Calm and Collected", 5)],
+    101701: [("Dominator", 3), ("Professor of Curvature", 5)],
+    101801: [("Dazzling Disorientation", 3), ("Lane Legerdemain", 5)],
+    102102: [("Killer Tunes", 3), ("It's On!", 5)],
+    102301: [("Calm and Collected", 3), ("Cooldown", 5)],
+    102401: [("Breath of Fresh Air", 3), ("No Stopping Me!", 5)],
+    102601: [("Taking the Lead", 3), ("Trackblazer", 5)],
+    102602: [("Concentration", 3), ("Taking the Lead", 5)],
+    103001: [("Determined Descent", 3), ("Cooldown", 5)],
+    103201: [("Dominator", 3), ("Race Planner", 5)],
+    103501: [("Hard Worker", 3), ("Fast & Furious", 5)],
+    103801: [("Dazzling Disorientation", 3), ("Adored by All", 5)],
+    104001: [("Keen Eye", 3), ("On Your Left!", 5)],
+    104101: [("Turbo Sprint", 3), ("Staggering Lead", 5)],
+    104501: [("Dazzling Disorientation", 3), ("Swinging Maestro", 5)],
+    104502: [("Professor of Curvature", 3), ("Mystifying Murmur", 5)],
+    105202: [("Center Stage", 3), ("Hard Worker", 5)],
+    105701: [("Beautiful Form", 3), ("Encroaching Shadow", 5)],
+    106101: [("Blinding Flash", 3), ("The Bigger Picture", 5)],
+    106201: [("Unruffled", 3), ("Overwhelming Pressure", 5)],
+    106501: [("Changing Gears", 3), ("Reckless Charge", 5)],
+    106801: [("Taking the Lead", 3), ("Blast Forward", 5)],
+    107801: [("Changing Gears", 3), ("Ambitious Breeze", 5)],
+}
+
+# Known kit/unique style-clashes in TT6: (card_id, style) -> penalty
+TT_ROSTER_STYLE_CLASH_PENALTY: dict[tuple[int, str], float] = {
+    (101801, "pace"):  12.0,  # Air Groove: unique wants Late, Pace Dazzling Disorientation clashes
+    (101801, "late"):  12.0,  # Air Groove: loses Pace Dazzling Disorientation / evo value on Late
+    (100901, "front"): 12.0,  # Daiwa Scarlet: Front unique clashes with Pace Race Planner
+    (100901, "pace"):  14.0,  # Daiwa Scarlet: unique unreliable on Pace
+    (101101, "end"):   10.0,  # Grass Wonder: Late-centric kit
+}
+
+# GM TT6 meta standouts (consistent uniques, secret events, Fast Learner, dual heals): (card_id, slot, style) -> bonus
+TT_ROSTER_META_BONUS: dict[tuple[int, str, str], float] = {
+    (104501, "long", "pace"):    22.0,  # Base Super Creek: Pure Heart + evo Swinging Maestro + secret event
+    (105202, "dirt", "late"):    18.0,  # NY Haru Urara: cheap guaranteed golds (Center Stage / Hard Worker)
+    (105202, "dirt", "end"):     16.0,
+    (109801, "dirt", "front"):   18.0,  # Copano Rickey: top Dirt ace + secret event
+    (109801, "dirt", "pace"):    16.0,
+    (106802, "med", "front"):    16.0,  # NY Kitasan Black: Fast Learner event + Med Front kit
+    (102602, "sprint", "front"): 15.0,  # Val Bourbon: Concentration merchant
+    (102602, "mile", "front"):   14.0,
+    (100201, "sprint", "front"): 14.0,  # Silence Suzuka: Concentration merchant
+    (100201, "mile", "front"):   14.0,
+    (100401, "dirt", "front"):   15.0,  # Maruzensky: 20% Wit solo Ramonu + Fast Learner event
+    (100401, "mile", "front"):   8.0,
+    (106501, "mile", "front"):   14.0,  # Daitaku Helios: S-tier Mile Front/Pace
+    (106501, "mile", "pace"):    14.0,
+    (102102, "med", "end"):      11.0,  # Festival Tamamo Cross: reliable 2-skill mid-race unique
+    (102102, "med", "late"):     11.0,
+    (103801, "sprint", "pace"):  10.0,  # Curren Chan: every innate skill usable in TT
+    (101401, "dirt", "pace"):    10.0,  # El Condor Pasa: easy 1★ Dirt + strong stat growth
+    (101401, "med", "pace"):     8.0,
+    (104001, "mile", "late"):    9.0,   # Gold City: Senior Year early May secret event
+    (104101, "sprint", "front"): 8.0,   # Sakura Bakushin O: F2P Sprint Front staple
+    (106101, "sprint", "late"):  8.0,   # King Halo: innate Sprint A + Late kit
+}
+
+
+def _sparks_needed_for_a(base_apt: int) -> int | None:
+    if base_apt >= 7:
+        return 0
+    steps = 7 - base_apt
+    if steps > 4:  # Max +4 aptitude steps from 10★ pink sparks at career start
+        return None
+    return 1 + 3 * (steps - 1)
+
+
+def _load_trainee_innate_golds(catalog: GameCatalog) -> dict[int, list[tuple[str, int]]]:
+    golds: dict[int, list[tuple[str, int]]] = {cid: list(v) for cid, v in TT_ROSTER_FALLBACK_GOLDS.items()}
+    if not (catalog.from_mdb and catalog.mdb_path and catalog.mdb_path.exists()):
+        return golds
+    try:
+        conn = sqlite3.connect(f"file:{catalog.mdb_path}?mode=ro", uri=True)
+        cur = conn.cursor()
+        skill_names = {int(r[0]): r[1] for r in cur.execute('SELECT "index", text FROM text_data WHERE category=47')}
+        gold_ids = {int(r[0]) for r in cur.execute("SELECT id FROM skill_data WHERE rarity=2")}
+        mdb_golds: dict[int, list[tuple[str, int]]] = defaultdict(list)
+        for cid, sid, need_rank in cur.execute("SELECT available_skill_set_id, skill_id, need_rank FROM available_skill_set ORDER BY need_rank"):
+            cid_i, sid_i, nr_i = int(cid), int(sid), int(need_rank)
+            if sid_i in gold_ids and sid_i in skill_names:
+                mdb_golds[cid_i].append((skill_names[sid_i], nr_i))
+        conn.close()
+        for cid_i, lst in mdb_golds.items():
+            if lst:
+                golds[cid_i] = lst
+    except Exception:
+        pass
+    return golds
+
+
+def _check_pink_spark_source(trainee_cid: int, req_map: dict[int, int], vets: list[dict[str, Any]]) -> str:
+    if not req_map:
+        return "OWN OK"
+    t_chara = trainee_cid // 100
+    eligible = [v for v in vets if v["chara_id"] != t_chara]
+    if not eligible:
+        return "NEEDS BORROW"
+
+    matching = [v for v in eligible if any(v["pinks"].get(pk, 0) > 0 for pk in req_map)]
+    # Check 2-owned pair feasibility (matching × (matching + a few distinct filler parents))
+    fillers = []
+    seen_ch: set[int] = set()
+    for v in eligible:
+        if v["chara_id"] not in seen_ch:
+            seen_ch.add(v["chara_id"])
+            fillers.append(v)
+        if len(fillers) >= 10:
+            break
+    partners = matching + [v for v in fillers if v not in matching]
+    for i, p1 in enumerate(matching):
+        for p2 in partners:
+            if p1 is p2:
+                continue
+            if not valid_trio(trainee_cid, p1, p2):
+                continue
+            if all(p1["pinks"].get(pk, 0) + p2["pinks"].get(pk, 0) >= req for pk, req in req_map.items()):
+                return "OWN OK"
+
+    # Otherwise check best 1-owned contribution + 1 borrow (borrow can carry up to 9★ total pink)
+    best_deficit = sum(req_map.values())
+    for p1 in eligible:
+        deficit = sum(max(0, req - p1["pinks"].get(pk, 0)) for pk, req in req_map.items())
+        if deficit < best_deficit:
+            best_deficit = deficit
+    if best_deficit <= 9:
+        return f"NEEDS BORROW (need {best_deficit}★)"
+    return f"NEEDS BORROW ({best_deficit}★ gap)"
+
+
+def build_optimal_tt_roster(
+    cards: list[dict[str, Any]],
+    vets: list[dict[str, Any]],
+    catalog: GameCatalog,
+    max_sparks: int = 7,
+    owned_supports: list[dict[str, Any]] | None = None,
+    with_decks: bool = False,
+    allow_sup_borrow: bool = True,
+) -> dict[str, Any]:
+    """Build an optimal 15-Uma Team Trials roster (5 distances × 3 distinct styles, 15 unique characters)."""
+    innate_golds = _load_trainee_innate_golds(catalog)
+    rarity_pts = {1: -22.0, 2: -12.0, 3: 0.0, 4: 10.0, 5: 18.0}
+
+    def score_candidate(card_obj: dict[str, Any], slot_key: str, style: str) -> dict[str, Any] | None:
+        cid = int(card_obj["card_id"])
+        if cid not in catalog.uma_db:
+            return None
+        rarity = int(card_obj.get("rarity", 3))
+        talent = int(card_obj.get("talent_level", 3))
+        name, apts, growth, def_style = catalog.uma_db[cid]
+        _, surf_pink, surf_idx, dist_pink, dist_idx = TT_SLOTS[slot_key]
+        st_pink, st_idx = STYLE_PINK_MAP[style], STYLE_APT_IDX[style]
+
+        s_req = _sparks_needed_for_a(apts[surf_idx])
+        d_req = _sparks_needed_for_a(apts[dist_idx])
+        st_req = _sparks_needed_for_a(apts[st_idx])
+        if s_req is None or d_req is None or st_req is None:
+            return None
+        total_req = s_req + d_req + st_req
+        if total_req > max_sparks or total_req > 18:
+            return None
+
+        req_map: dict[int, int] = {}
+        if s_req > 0:
+            req_map[surf_pink] = s_req
+        if d_req > 0:
+            req_map[dist_pink] = d_req
+        if st_req > 0:
+            req_map[st_pink] = st_req
+
+        # Rarity (base unique level = 1,500–3,000 pts) + innate A bonuses - pink spark cost
+        r_score = rarity_pts.get(rarity, 0.0)
+        apt_score = (3.0 if s_req == 0 else 0.0) + (3.0 if d_req == 0 else 0.0) + (3.0 if st_req == 0 else 0.0)
+        spark_pen = total_req * 1.45
+
+        # Distance-tailored GM stat growth
+        spd_g, sta_g, pow_g, gut_g, wit_g = growth
+        if slot_key == "sprint":
+            g_score = spd_g * 0.55 + pow_g * 0.45 + wit_g * 0.40 + gut_g * 0.30
+        elif slot_key == "long":
+            g_score = spd_g * 0.55 + sta_g * 0.55 + wit_g * 0.45 + pow_g * 0.25
+        elif slot_key == "med":
+            g_score = spd_g * 0.60 + wit_g * 0.45 + sta_g * 0.30 + pow_g * 0.30
+        else:  # mile / dirt
+            g_score = spd_g * 0.60 + wit_g * 0.45 + pow_g * 0.35 + gut_g * 0.20
+
+        # Consistent innate TT6 gold skills (full credit if unlocked by talent_level, 0.55x if unlockable)
+        skill_score = 0.0
+        matched_golds: list[str] = []
+        for sname, need_rank in innate_golds.get(cid, []):
+            if sname in TT_ROSTER_GOLD_SKILL_SCORES:
+                pts, st_ok, sl_ok = TT_ROSTER_GOLD_SKILL_SCORES[sname]
+                if (st_ok is None or style in st_ok) and (sl_ok is None or slot_key in sl_ok):
+                    mult = 1.0 if talent >= need_rank else 0.55
+                    skill_score += pts * mult
+                    matched_golds.append(sname if talent >= need_rank else f"{sname}(Lv{need_rank})")
+
+        style_bonus = 3.0 if style == def_style else 0.0
+        meta_bonus = TT_ROSTER_META_BONUS.get((cid, slot_key, style), 0.0)
+        clash_pen = TT_ROSTER_STYLE_CLASH_PENALTY.get((cid, style), 0.0)
+
+        total = 50.0 + r_score + apt_score - spark_pen + g_score + skill_score + style_bonus + meta_bonus - clash_pen
+        apts_str = (
+            f"{PINK_NAMES[surf_pink]}:{APT_GRADE.get(apts[surf_idx], '?')} "
+            f"{PINK_NAMES[dist_pink]}:{APT_GRADE.get(apts[dist_idx], '?')} "
+            f"{style.title()}:{APT_GRADE.get(apts[st_idx], '?')}"
+        )
+        return {
+            "cid": cid,
+            "chara": cid // 100,
+            "name": name,
+            "rarity": rarity,
+            "talent": talent,
+            "slot": slot_key,
+            "style": style,
+            "score": round(total, 1),
+            "req_map": req_map,
+            "total_req": total_req,
+            "apts_str": apts_str,
+            "golds": matched_golds,
+            "is_ace": False,
+            "spark_source": "",
+            "deck": None,
+        }
+
+    # 1. Build top candidate 3-Uma trios per category (enforcing 3 distinct styles whenever feasible)
+    slot_trios: dict[str, list[tuple[float, frozenset[int], tuple[dict, dict, dict]]]] = {}
+    slot_all_cands: dict[str, list[dict[str, Any]]] = {}
+
+    for sk in TT_SLOTS:
+        by_style: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        all_c: list[dict[str, Any]] = []
+        for cobj in cards:
+            for st in ("front", "pace", "late", "end"):
+                cand = score_candidate(cobj, sk, st)
+                if cand:
+                    by_style[st].append(cand)
+                    all_c.append(cand)
+        for st in by_style:
+            by_style[st].sort(key=lambda x: (-x["score"], x["cid"]))
+            by_style[st] = by_style[st][:12]
+        slot_all_cands[sk] = all_c
+
+        trios: list[tuple[float, frozenset[int], tuple[dict, dict, dict]]] = []
+        # Pass A: 3 distinct running styles (full Good Positioning)
+        for s1, s2, s3 in itertools.combinations(("front", "pace", "late", "end"), 3):
+            trio_bonus = 2.0 if (s1 == "front" and s2 == "pace") else 0.0
+            for a in by_style[s1]:
+                for b in by_style[s2]:
+                    if a["chara"] == b["chara"]:
+                        continue
+                    for c in by_style[s3]:
+                        if c["chara"] in (a["chara"], b["chara"]):
+                            continue
+                        scores = sorted((a["score"], b["score"], c["score"]), reverse=True)
+                        tscore = scores[0] * 1.15 + scores[1] + scores[2] + trio_bonus
+                        trios.append((tscore, frozenset((a["chara"], b["chara"], c["chara"])), (a, b, c)))
+
+        # Pass B: Graceful fallback if owned roster cannot form enough 3-style trios in this category
+        if len(trios) < 15:
+            best_per_chara: dict[int, dict[str, Any]] = {}
+            for cand in all_c:
+                ch = cand["chara"]
+                if ch not in best_per_chara or cand["score"] > best_per_chara[ch]["score"]:
+                    best_per_chara[ch] = cand
+            top_c = sorted(best_per_chara.values(), key=lambda x: (-x["score"], x["cid"]))[:18]
+            for a, b, c in itertools.combinations(top_c, 3):
+                distinct_styles = len({a["style"], b["style"], c["style"]})
+                dup_pen = (3 - distinct_styles) * 28.0
+                scores = sorted((a["score"], b["score"], c["score"]), reverse=True)
+                tscore = scores[0] * 1.15 + scores[1] + scores[2] - dup_pen
+                trios.append((tscore, frozenset((a["chara"], b["chara"], c["chara"])), (a, b, c)))
+
+        trios.sort(key=lambda x: (-x[0], sorted(x[1])))
+        seen_sets: set[frozenset[int]] = set()
+        uniq: list[tuple[float, frozenset[int], tuple[dict, dict, dict]]] = []
+        for t in trios:
+            if t[1] not in seen_sets:
+                seen_sets.add(t[1])
+                uniq.append(t)
+            if len(uniq) >= 100:
+                break
+        slot_trios[sk] = uniq
+
+    # 2. Deterministic beam search across the 5 categories (most constrained category first)
+    slot_order = sorted(TT_SLOTS.keys(), key=lambda sk: (len(slot_trios[sk]), sk))
+    beam_width = 250
+    beam: list[tuple[float, frozenset[int], dict[str, tuple[dict, dict, dict]]]] = [(0.0, frozenset(), {})]
+
+    for sk in slot_order:
+        if not slot_trios[sk]:
+            continue
+        next_beam: list[tuple[float, frozenset[int], dict[str, tuple[dict, dict, dict]]]] = []
+        for tot, used, assign in beam:
+            for tscore, cset, trio in slot_trios[sk]:
+                if used.isdisjoint(cset):
+                    na = dict(assign)
+                    na[sk] = trio
+                    next_beam.append((tot + tscore, used | cset, na))
+        next_beam.sort(key=lambda x: (-x[0], sorted(x[1])))
+        beam = next_beam[:beam_width]
+        if not beam:
+            return {"total_score": 0.0, "slots": {}, "complete": False}
+
+    best_score, used_charas, best_assign = beam[0]
+
+    # 3. Annotate Aces, pink spark availability (OWN OK vs NEEDS BORROW), and optional GM TT6 decks
+    style_rank = {"front": 0, "pace": 1, "late": 2, "end": 3}
+    final_slots: dict[str, list[dict[str, Any]]] = {}
+    for sk in TT_SLOTS:
+        trio = list(best_assign.get(sk, ()))
+        if not trio:
+            final_slots[sk] = []
+            continue
+        trio = [dict(u) for u in trio]
+        ace_u = max(trio, key=lambda u: (u["score"], -u["cid"]))
+        ace_u["is_ace"] = True
+        for u in trio:
+            u["spark_source"] = _check_pink_spark_source(u["cid"], u["req_map"], vets)
+            if with_decks and owned_supports:
+                u["deck"] = recommend_support_deck(
+                    owned_supports=owned_supports,
+                    catalog=catalog,
+                    trainee_cid=u["cid"],
+                    goal="tt",
+                    tt_slot=sk,
+                    tt_style=u["style"],
+                    legacy_stam_stars=6 if sk in ("med", "long") else 0,
+                    allow_borrow=allow_sup_borrow,
+                )
+        trio.sort(key=lambda u: (style_rank.get(u["style"], 9), -u["score"], u["cid"]))
+        final_slots[sk] = trio
+
+    return {
+        "total_score": round(best_score, 1),
+        "slots": final_slots,
+        "unique_charas": len(used_charas),
+        "complete": all(len(final_slots.get(sk, [])) == 3 for sk in TT_SLOTS),
+        "max_sparks": max_sparks,
+    }
+
+
+def print_tt_roster(roster: dict[str, Any], with_decks: bool = False):
+    print(f"\n=== OPTIMAL 15-UMA GRAND MASTERS TT6 ROSTER (max pink patch: {roster.get('max_sparks', 7)}★) ===")
+    if not roster or not roster.get("slots"):
+        print("  (Could not assemble a valid 15-Uma roster with the current owned trainees / --tt-roster-max-sparks.)")
+        return
+    status = "COMPLETE (15/15 unique characters)" if roster.get("complete") else f"PARTIAL ({roster.get('unique_charas', 0)} unique characters)"
+    print(f"Status: {status} | Combined Roster Score: {roster['total_score']:.1f}")
+
+    for sk, (slot_lbl, _, _, _, _) in TT_SLOTS.items():
+        members = roster["slots"].get(sk, [])
+        distinct_styles = len({u["style"] for u in members})
+        gp_note = "3/3 styles (Full Good Positioning)" if distinct_styles == 3 else f"{distinct_styles}/3 styles"
+        print(f"\n[{slot_lbl.upper()}] — {gp_note}")
+        print(f"  {'Style':<6} {'Role':<12} {'Trainee':<30} {'Aptitudes':<26} {'Pink Sparks':<34} {'Score':>5}")
+        print("  " + "-" * 118)
+        for u in members:
+            role = "ACE (Top)" if u["is_ace"] else ""
+            nm = f"{u['name']} ({u['rarity']}★)"
+            req_str = ", ".join(f"{v}★{PINK_NAMES[k]}" for k, v in u["req_map"].items()) if u["req_map"] else "Innate A"
+            spk_col = f"{req_str} [{u['spark_source']}]"
+            print(f"  {u['style'].title():<6} {role:<12} {nm:<30} {u['apts_str']:<26} {spk_col:<34} {u['score']:5.1f}")
+            if with_decks and u.get("deck"):
+                d = u["deck"]
+                card_list = ", ".join(
+                    f"[BORROW {TRAIN_TYPE_NAMES[c['type']]}] {c['name'].split('] ')[-1]}" if c["is_borrow"]
+                    else f"[{TRAIN_TYPE_NAMES[c['type']]}] {c['name'].split('] ')[-1]}"
+                    for c in d["cards"]
+                )
+                print(f"         Deck: {d['template']} (TE:{d['total_te']}% SP:+{d['total_sp']}) -> {card_list}")
+# ---------------------------------------------------------------------------
+# Grand Masters TT6 15-Uma Roster Optimizer Constants & Functions
+# ---------------------------------------------------------------------------
+# Innate TT6 gold skill scoring: skill_name -> (points, allowed_styles_or_None, allowed_slots_or_None)
+TT_ROSTER_GOLD_SKILL_SCORES: dict[str, tuple[float, set[str] | None, set[str] | None]] = {
+    "Concentration":            (16.0, None, None),
+    "Center Stage":             (11.0, None, None),
+    "Lane Legerdemain":         (10.0, None, None),
+    "Swinging Maestro":         (11.5, None, {"med", "long"}),
+    "Dazzling Disorientation":  (10.0, {"pace"}, None),
+    "The Bigger Picture":       (9.0,  {"late"}, None),
+    "Taking the Lead":          (9.5,  {"front"}, None),
+    "It's On!":                 (8.5,  None, None),
+    "Professor of Curvature":   (8.5,  None, None),
+    "Killer Tunes":             (8.0,  {"front", "pace"}, {"med"}),
+    "In Body and Mind":         (7.5,  None, None),
+    "Hard Worker":              (8.0,  None, None),
+    "Breath of Fresh Air":      (7.0,  None, {"med", "long"}),
+    "Race Planner":             (7.5,  {"pace"}, {"med", "long"}),
+    "Gourmand":                 (7.5,  {"pace"}, {"med", "long"}),
+    "Calm and Collected":       (7.0,  {"pace"}, {"med", "long"}),
+    "Cooldown":                 (8.0,  None, {"long"}),
+    "Go-Home Specialist":       (8.0,  {"end"}, {"med", "long"}),
+    "Unruffled":                (7.0,  None, {"med", "long"}),
+    "Changing Gears":           (7.5,  None, {"mile", "dirt"}),
+    "Turbo Sprint":             (7.0,  None, {"sprint"}),
+    "Adored by All":            (7.0,  None, {"sprint"}),
+    "Clairvoyance":             (6.0,  None, {"med"}),
+    "Trackblazer":              (7.0,  {"front"}, None),
+    "Blast Forward":            (7.0,  {"front"}, None),
+    "Reckless Charge":          (6.5,  {"front", "pace"}, {"mile", "dirt"}),
+    "Ambitious Breeze":         (7.0,  {"pace"}, {"mile", "dirt"}),
+    "Big-Sisterly":             (6.5,  {"pace"}, {"mile", "dirt"}),
+    "Step on the Gas!":         (6.5,  {"front"}, None),
+    "Furious Feat":             (6.5,  {"late"}, {"mile", "dirt"}),
+    "On Your Left!":            (6.0,  {"late"}, None),
+    "No Stopping Me!":          (5.5,  None, None),
+    "Soaring Steps":            (8.5,  {"end"}, {"med", "long"}),
+    "Beautiful Form":           (7.0,  {"end"}, {"med", "long"}),
+}
+
+# Fallback innate gold skills when master.mdb is unavailable or for post-mdb trainees: card_id -> [(name, need_rank)]
+TT_ROSTER_FALLBACK_GOLDS: dict[int, list[tuple[str, int]]] = {
+    100101: [("Gourmand", 3), ("In Body and Mind", 5)],
+    100201: [("Concentration", 3), ("Taking the Lead", 5)],
+    100401: [("Changing Gears", 3), ("Step on the Gas!", 5)],
+    100501: [("Big-Sisterly", 3), ("Race Planner", 5)],
+    100701: [("The Coast Is Clear!", 3), ("Go-Home Specialist", 5)],
+    100801: [("Breath of Fresh Air", 3), ("Furious Feat", 5)],
+    100901: [("Killer Tunes", 3), ("Race Planner", 5)],
+    101101: [("Dominator", 3), ("On Your Left!", 5)],
+    101401: [("Clairvoyance", 3), ("Calm and Collected", 5)],
+    101701: [("Dominator", 3), ("Professor of Curvature", 5)],
+    101801: [("Dazzling Disorientation", 3), ("Lane Legerdemain", 5)],
+    102102: [("Killer Tunes", 3), ("It's On!", 5)],
+    102301: [("Calm and Collected", 3), ("Cooldown", 5)],
+    102401: [("Breath of Fresh Air", 3), ("No Stopping Me!", 5)],
+    102601: [("Taking the Lead", 3), ("Trackblazer", 5)],
+    102602: [("Concentration", 3), ("Taking the Lead", 5)],
+    103001: [("Determined Descent", 3), ("Cooldown", 5)],
+    103201: [("Dominator", 3), ("Race Planner", 5)],
+    103501: [("Hard Worker", 3), ("Fast & Furious", 5)],
+    103801: [("Dazzling Disorientation", 3), ("Adored by All", 5)],
+    104001: [("Keen Eye", 3), ("On Your Left!", 5)],
+    104101: [("Turbo Sprint", 3), ("Staggering Lead", 5)],
+    104501: [("Dazzling Disorientation", 3), ("Swinging Maestro", 5)],
+    104502: [("Professor of Curvature", 3), ("Mystifying Murmur", 5)],
+    105202: [("Center Stage", 3), ("Hard Worker", 5)],
+    105701: [("Beautiful Form", 3), ("Encroaching Shadow", 5)],
+    106101: [("Blinding Flash", 3), ("The Bigger Picture", 5)],
+    106201: [("Unruffled", 3), ("Overwhelming Pressure", 5)],
+    106501: [("Changing Gears", 3), ("Reckless Charge", 5)],
+    106801: [("Taking the Lead", 3), ("Blast Forward", 5)],
+    107801: [("Changing Gears", 3), ("Ambitious Breeze", 5)],
+}
+
+# Known kit/unique style clashes in TT6: (card_id, style) -> penalty
+TT_ROSTER_STYLE_CLASH_PENALTY: dict[tuple[int, str], float] = {
+    (101801, "pace"):  12.0,  # Air Groove: Late unique clashes with Pace Dazzling Disorientation
+    (101801, "late"):  12.0,  # Air Groove: loses Pace Dazzling Disorientation / evo value on Late
+    (100901, "front"): 12.0,  # Daiwa Scarlet: Front unique clashes with Pace Race Planner
+    (100901, "pace"):  14.0,  # Daiwa Scarlet: unique unreliable on Pace
+    (101101, "end"):   10.0,  # Grass Wonder: Late-centric kit
+}
+
+# GM TT6 meta standouts (consistent uniques, secret events, Fast Learner, dual heals): (card_id, slot, style) -> bonus
+TT_ROSTER_META_BONUS: dict[tuple[int, str, str], float] = {
+    (104501, "long", "pace"):    22.0,  # Base Super Creek: Pure Heart + evo Swinging Maestro + secret event
+    (105202, "dirt", "late"):    18.0,  # NY Haru Urara: cheap guaranteed golds (Center Stage / Hard Worker)
+    (105202, "dirt", "end"):     16.0,
+    (109801, "dirt", "front"):   18.0,  # Copano Rickey: top Dirt ace + secret event
+    (109801, "dirt", "pace"):    16.0,
+    (106802, "med", "front"):    16.0,  # NY Kitasan Black: Fast Learner event + Med Front kit
+    (102602, "sprint", "front"): 15.0,  # Val Bourbon: Concentration merchant
+    (102602, "mile", "front"):   14.0,
+    (100201, "sprint", "front"): 14.0,  # Silence Suzuka: Concentration merchant
+    (100201, "mile", "front"):   14.0,
+    (100401, "dirt", "front"):   15.0,  # Maruzensky: 20% Wit solo Ramonu + Fast Learner event
+    (100401, "mile", "front"):   8.0,
+    (106501, "mile", "front"):   14.0,  # Daitaku Helios: S-tier Mile Front/Pace
+    (106501, "mile", "pace"):    14.0,
+    (102102, "med", "end"):      11.0,  # Festival Tamamo Cross: reliable 2-skill mid-race unique
+    (102102, "med", "late"):     11.0,
+    (103801, "sprint", "pace"):  10.0,  # Curren Chan: every innate skill usable in TT
+    (101401, "dirt", "pace"):    10.0,  # El Condor Pasa: easy 1★ Dirt + strong stat growth
+    (101401, "med", "pace"):     8.0,
+    (104001, "mile", "late"):    9.0,   # Gold City: Senior Year early May secret event
+    (104101, "sprint", "front"): 8.0,   # Sakura Bakushin O: F2P Sprint Front staple
+    (106101, "sprint", "late"):  8.0,   # King Halo: innate Sprint A + Late kit
+}
+
+
+def _sparks_needed_for_a(base_apt: int) -> int | None:
+    if base_apt >= 7:
+        return 0
+    steps = 7 - base_apt
+    if steps > 4:  # Max +4 steps from 10★ pink sparks at career start
+        return None
+    return 1 + 3 * (steps - 1)
+
+
+def _load_trainee_innate_golds(catalog: GameCatalog) -> dict[int, list[tuple[str, int]]]:
+    golds: dict[int, list[tuple[str, int]]] = {cid: list(v) for cid, v in TT_ROSTER_FALLBACK_GOLDS.items()}
+    if not (catalog.from_mdb and catalog.mdb_path and catalog.mdb_path.exists()):
+        return golds
+    try:
+        conn = sqlite3.connect(f"file:{catalog.mdb_path}?mode=ro", uri=True)
+        cur = conn.cursor()
+        skill_names = {int(r[0]): r[1] for r in cur.execute('SELECT "index", text FROM text_data WHERE category=47')}
+        gold_ids = {int(r[0]) for r in cur.execute("SELECT id FROM skill_data WHERE rarity=2")}
+        mdb_golds: dict[int, list[tuple[str, int]]] = defaultdict(list)
+        for cid, sid, need_rank in cur.execute("SELECT available_skill_set_id, skill_id, need_rank FROM available_skill_set ORDER BY need_rank"):
+            cid_i, sid_i, nr_i = int(cid), int(sid), int(need_rank)
+            if sid_i in gold_ids and sid_i in skill_names:
+                mdb_golds[cid_i].append((skill_names[sid_i], nr_i))
+        conn.close()
+        for cid_i, lst in mdb_golds.items():
+            if lst:
+                golds[cid_i] = lst
+    except Exception:
+        pass
+    return golds
+
+
+def _check_pink_spark_source(trainee_cid: int, req_map: dict[int, int], vets: list[dict[str, Any]]) -> str:
+    if not req_map:
+        return "OWN OK"
+    t_chara = trainee_cid // 100
+    eligible = [v for v in vets if v["chara_id"] != t_chara]
+    if not eligible:
+        return "NEEDS BORROW"
+
+    matching = [v for v in eligible if any(v["pinks"].get(pk, 0) > 0 for pk in req_map)]
+    fillers: list[dict[str, Any]] = []
+    seen_ch: set[int] = set()
+    for v in eligible:
+        if v["chara_id"] not in seen_ch:
+            seen_ch.add(v["chara_id"])
+            fillers.append(v)
+        if len(fillers) >= 10:
+            break
+    partners = matching + [v for v in fillers if v not in matching]
+    for p1 in matching:
+        for p2 in partners:
+            if p1 is p2 or not valid_trio(trainee_cid, p1, p2):
+                continue
+            if all(p1["pinks"].get(pk, 0) + p2["pinks"].get(pk, 0) >= req for pk, req in req_map.items()):
+                return "OWN OK"
+
+    best_deficit = sum(req_map.values())
+    for p1 in eligible:
+        deficit = sum(max(0, req - p1["pinks"].get(pk, 0)) for pk, req in req_map.items())
+        if deficit < best_deficit:
+            best_deficit = deficit
+    if best_deficit <= 9:
+        return f"NEEDS BORROW (need {best_deficit}★)"
+    return f"NEEDS BORROW ({best_deficit}★ gap)"
+
+
+def build_optimal_tt_roster(
+    cards: list[dict[str, Any]],
+    vets: list[dict[str, Any]],
+    catalog: GameCatalog,
+    max_sparks: int = 7,
+    owned_supports: list[dict[str, Any]] | None = None,
+    with_decks: bool = False,
+    allow_sup_borrow: bool = True,
+) -> dict[str, Any]:
+    """Build an optimal 15-Uma Team Trials roster (5 distances × 3 distinct styles, 15 unique characters)."""
+    innate_golds = _load_trainee_innate_golds(catalog)
+    rarity_pts = {1: -22.0, 2: -12.0, 3: 0.0, 4: 10.0, 5: 18.0}
+
+    def score_candidate(card_obj: dict[str, Any], slot_key: str, style: str) -> dict[str, Any] | None:
+        cid = int(card_obj["card_id"])
+        if cid not in catalog.uma_db:
+            return None
+        rarity = int(card_obj.get("rarity", 3))
+        talent = int(card_obj.get("talent_level", 3))
+        name, apts, growth, def_style = catalog.uma_db[cid]
+        _, surf_pink, surf_idx, dist_pink, dist_idx = TT_SLOTS[slot_key]
+        st_pink, st_idx = STYLE_PINK_MAP[style], STYLE_APT_IDX[style]
+
+        s_req = _sparks_needed_for_a(apts[surf_idx])
+        d_req = _sparks_needed_for_a(apts[dist_idx])
+        st_req = _sparks_needed_for_a(apts[st_idx])
+        if s_req is None or d_req is None or st_req is None:
+            return None
+        total_req = s_req + d_req + st_req
+        if total_req > max_sparks or total_req > 18:
+            return None
+
+        req_map: dict[int, int] = {}
+        if s_req > 0:
+            req_map[surf_pink] = s_req
+        if d_req > 0:
+            req_map[dist_pink] = d_req
+        if st_req > 0:
+            req_map[st_pink] = st_req
+
+        r_score = rarity_pts.get(rarity, 0.0)
+        apt_score = (3.0 if s_req == 0 else 0.0) + (3.0 if d_req == 0 else 0.0) + (3.0 if st_req == 0 else 0.0)
+        spark_pen = total_req * 1.45
+
+        spd_g, sta_g, pow_g, gut_g, wit_g = growth
+        if slot_key == "sprint":
+            g_score = spd_g * 0.55 + pow_g * 0.45 + wit_g * 0.40 + gut_g * 0.30
+        elif slot_key == "long":
+            g_score = spd_g * 0.55 + sta_g * 0.55 + wit_g * 0.45 + pow_g * 0.25
+        elif slot_key == "med":
+            g_score = spd_g * 0.60 + wit_g * 0.45 + sta_g * 0.30 + pow_g * 0.30
+        else:  # mile / dirt
+            g_score = spd_g * 0.60 + wit_g * 0.45 + pow_g * 0.35 + gut_g * 0.20
+
+        skill_score = 0.0
+        matched_golds: list[str] = []
+        for sname, need_rank in innate_golds.get(cid, []):
+            if sname in TT_ROSTER_GOLD_SKILL_SCORES:
+                pts, st_ok, sl_ok = TT_ROSTER_GOLD_SKILL_SCORES[sname]
+                if (st_ok is None or style in st_ok) and (sl_ok is None or slot_key in sl_ok):
+                    mult = 1.0 if talent >= need_rank else 0.55
+                    skill_score += pts * mult
+                    matched_golds.append(sname if talent >= need_rank else f"{sname}(Lv{need_rank})")
+
+        style_bonus = 3.0 if style == def_style else 0.0
+        meta_bonus = TT_ROSTER_META_BONUS.get((cid, slot_key, style), 0.0)
+        clash_pen = TT_ROSTER_STYLE_CLASH_PENALTY.get((cid, style), 0.0)
+
+        total = 50.0 + r_score + apt_score - spark_pen + g_score + skill_score + style_bonus + meta_bonus - clash_pen
+        apts_str = (
+            f"{PINK_NAMES[surf_pink]}:{APT_GRADE.get(apts[surf_idx], '?')} "
+            f"{PINK_NAMES[dist_pink]}:{APT_GRADE.get(apts[dist_idx], '?')} "
+            f"{style.title()}:{APT_GRADE.get(apts[st_idx], '?')}"
+        )
+        return {
+            "cid": cid,
+            "chara": cid // 100,
+            "name": name,
+            "rarity": rarity,
+            "talent": talent,
+            "slot": slot_key,
+            "style": style,
+            "score": round(total, 1),
+            "req_map": req_map,
+            "total_req": total_req,
+            "apts_str": apts_str,
+            "golds": matched_golds,
+            "is_ace": False,
+            "spark_source": "",
+            "deck": None,
+        }
+
+    # 1. Generate top 3-Uma category trios (3 distinct styles prioritized for Good Positioning)
+    slot_trios: dict[str, list[tuple[float, frozenset[int], tuple[dict, dict, dict]]]] = {}
+
+    for sk in TT_SLOTS:
+        by_style: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        all_c: list[dict[str, Any]] = []
+        for cobj in cards:
+            for st in ("front", "pace", "late", "end"):
+                cand = score_candidate(cobj, sk, st)
+                if cand:
+                    by_style[st].append(cand)
+                    all_c.append(cand)
+        for st in by_style:
+            by_style[st].sort(key=lambda x: (-x["score"], x["cid"]))
+            by_style[st] = by_style[st][:12]
+
+        trios: list[tuple[float, frozenset[int], tuple[dict, dict, dict]]] = []
+        for s1, s2, s3 in itertools.combinations(("front", "pace", "late", "end"), 3):
+            trio_bonus = 2.0 if (s1 == "front" and s2 == "pace") else 0.0
+            for a in by_style[s1]:
+                for b in by_style[s2]:
+                    if a["chara"] == b["chara"]:
+                        continue
+                    for c in by_style[s3]:
+                        if c["chara"] in (a["chara"], b["chara"]):
+                            continue
+                        scores = sorted((a["score"], b["score"], c["score"]), reverse=True)
+                        tscore = scores[0] * 1.15 + scores[1] + scores[2] + trio_bonus
+                        trios.append((tscore, frozenset((a["chara"], b["chara"], c["chara"])), (a, b, c)))
+
+        # Graceful fallback if owned roster cannot form enough 3-style trios in a category
+        if len(trios) < 15:
+            best_per_chara: dict[int, dict[str, Any]] = {}
+            for cand in all_c:
+                ch = cand["chara"]
+                if ch not in best_per_chara or cand["score"] > best_per_chara[ch]["score"]:
+                    best_per_chara[ch] = cand
+            top_c = sorted(best_per_chara.values(), key=lambda x: (-x["score"], x["cid"]))[:18]
+            for a, b, c in itertools.combinations(top_c, 3):
+                distinct_styles = len({a["style"], b["style"], c["style"]})
+                dup_pen = (3 - distinct_styles) * 28.0
+                scores = sorted((a["score"], b["score"], c["score"]), reverse=True)
+                tscore = scores[0] * 1.15 + scores[1] + scores[2] - dup_pen
+                trios.append((tscore, frozenset((a["chara"], b["chara"], c["chara"])), (a, b, c)))
+
+        trios.sort(key=lambda x: (-x[0], sorted(x[1])))
+        seen_sets: set[frozenset[int]] = set()
+        uniq: list[tuple[float, frozenset[int], tuple[dict, dict, dict]]] = []
+        for t in trios:
+            if t[1] not in seen_sets:
+                seen_sets.add(t[1])
+                uniq.append(t)
+            if len(uniq) >= 100:
+                break
+        slot_trios[sk] = uniq
+
+    # 2. Deterministic beam search across the 5 categories (most constrained first)
+    slot_order = sorted(TT_SLOTS.keys(), key=lambda sk: (len(slot_trios[sk]), sk))
+    beam_width = 250
+    beam: list[tuple[float, frozenset[int], dict[str, tuple[dict, dict, dict]]]] = [(0.0, frozenset(), {})]
+
+    for sk in slot_order:
+        if not slot_trios[sk]:
+            continue
+        next_beam: list[tuple[float, frozenset[int], dict[str, tuple[dict, dict, dict]]]] = []
+        for tot, used, assign in beam:
+            for tscore, cset, trio in slot_trios[sk]:
+                if used.isdisjoint(cset):
+                    na = dict(assign)
+                    na[sk] = trio
+                    next_beam.append((tot + tscore, used | cset, na))
+        next_beam.sort(key=lambda x: (-x[0], sorted(x[1])))
+        beam = next_beam[:beam_width]
+        if not beam:
+            return {"total_score": 0.0, "slots": {}, "unique_charas": 0, "complete": False, "max_sparks": max_sparks}
+
+    best_score, used_charas, best_assign = beam[0]
+
+    # 3. Annotate Aces, pink spark availability, and optional GM TT6 decks
+    style_rank = {"front": 0, "pace": 1, "late": 2, "end": 3}
+    final_slots: dict[str, list[dict[str, Any]]] = {}
+    for sk in TT_SLOTS:
+        trio = list(best_assign.get(sk, ()))
+        if not trio:
+            final_slots[sk] = []
+            continue
+        trio = [dict(u) for u in trio]
+        ace_u = max(trio, key=lambda u: (u["score"], -u["cid"]))
+        ace_u["is_ace"] = True
+        for u in trio:
+            u["spark_source"] = _check_pink_spark_source(u["cid"], u["req_map"], vets)
+            if with_decks and owned_supports:
+                u["deck"] = recommend_support_deck(
+                    owned_supports=owned_supports,
+                    catalog=catalog,
+                    trainee_cid=u["cid"],
+                    goal="tt",
+                    tt_slot=sk,
+                    tt_style=u["style"],
+                    legacy_stam_stars=6 if sk in ("med", "long") else 0,
+                    allow_borrow=allow_sup_borrow,
+                )
+        trio.sort(key=lambda u: (style_rank.get(u["style"], 9), -u["score"], u["cid"]))
+        final_slots[sk] = trio
+
+    return {
+        "total_score": round(best_score, 1),
+        "slots": final_slots,
+        "unique_charas": len(used_charas),
+        "complete": all(len(final_slots.get(sk, [])) == 3 for sk in TT_SLOTS),
+        "max_sparks": max_sparks,
+    }
+
+
+def print_tt_roster(roster: dict[str, Any], with_decks: bool = False):
+    print(f"\n=== OPTIMAL 15-UMA GRAND MASTERS TT6 ROSTER (max pink patch: {roster.get('max_sparks', 7)}★) ===")
+    if not roster or not roster.get("slots"):
+        print("  (Could not assemble a 15-Uma roster. Try increasing --tt-roster-max-sparks.)")
+        return
+    status = "COMPLETE (15/15 unique characters)" if roster.get("complete") else f"PARTIAL ({roster.get('unique_charas', 0)} unique characters)"
+    print(f"Status: {status} | Combined Roster Score: {roster['total_score']:.1f}")
+
+    for sk, (slot_lbl, _, _, _, _) in TT_SLOTS.items():
+        members = roster["slots"].get(sk, [])
+        distinct_styles = len({u["style"] for u in members})
+        gp_note = "3/3 styles (Full Good Positioning)" if distinct_styles == 3 else f"{distinct_styles}/3 styles"
+        print(f"\n[{slot_lbl.upper()}] — {gp_note}")
+        print(f"  {'Style':<6} {'Role':<12} {'Trainee':<38} {'Aptitudes':<26} {'Pink Sparks':<36} {'Score':>5}")
+        print("  " + "-" * 120)
+        for u in members:
+            role = "ACE (Top)" if u["is_ace"] else ""
+            nm = f"{u['name']} ({u['rarity']}★)"
+            req_str = ", ".join(f"{v}★{PINK_NAMES[k]}" for k, v in u["req_map"].items()) if u["req_map"] else "Innate A"
+            spk_col = f"{req_str} [{u['spark_source']}]"
+            print(f"  {u['style'].title():<6} {role:<12} {nm:<38} {u['apts_str']:<26} {spk_col:<36} {u['score']:5.1f}")
+            if with_decks and u.get("deck"):
+                d = u["deck"]
+                card_list = ", ".join(
+                    f"[BORROW {TRAIN_TYPE_NAMES[c['type']]}] {c['name'].split('] ')[-1]}" if c["is_borrow"]
+                    else f"[{TRAIN_TYPE_NAMES[c['type']]}] {c['name'].split('] ')[-1]}"
+                    for c in d["cards"]
+                )
+                print(f"         Deck: {d['template']} (TE:{d['total_te']}% SP:+{d['total_sp']}) -> {card_list}")
 
 
 def print_results_with_deck(
@@ -1856,6 +2943,7 @@ def print_results_with_deck(
     debuff_role: str,
     debuff_focus: str,
     allow_sup_borrow: bool,
+    tt_style: str = "auto",
 ):
     print(f"\n=== {title} ===")
     if not rows:
@@ -1867,7 +2955,7 @@ def print_results_with_deck(
         print(f"      P2: {r['p2']['label']} (W:{r['p2']['wins']}, Wht:{r['p2']['whites_total']})")
         print(f"      Blue: [{r['blues']}] | Pink: [{r['pinks']}]")
         if r.get("matched_whites"):
-            lbl = "Key Debuff Whites" if goal == "debuff" else "Key CM Whites"
+            lbl = "Key Debuff Whites" if goal == "debuff" else ("Key TT Whites" if goal == "tt" else "Key CM Whites")
             print(f"      {lbl}: {', '.join(r['matched_whites'])}")
 
     top_row = rows[0]
@@ -1880,6 +2968,7 @@ def print_results_with_deck(
         min_fan_bonus=min_fan_bonus,
         min_speed_cards=min_speed_cards,
         tt_slot=tt_slot,
+        tt_style=tt_style,
         cm_preset=cm_preset,
         cm_style=cm_style,
         debuff_role=debuff_role,
@@ -1890,7 +2979,311 @@ def print_results_with_deck(
     print_support_deck(deck, f"{top_row['trainee']} ({top_row['stam_stars']}★ Stam from legacies)")
 
 
+# ---------------------------------------------------------------------------
+# GitHub Release Update Checker & Self-Updater (Stdlib Only)
+# ---------------------------------------------------------------------------
+def parse_semver(version_str: str) -> tuple[int, int, int, int, str]:
+    """Parse SemVer strings like 'v2.2.0' or '2.2.0-rc.1' into a comparable tuple.
+
+    Final releases sort higher than pre-releases of the same (major, minor, patch):
+    is_final = 1 for final releases, 0 for pre-releases.
+    """
+    cleaned = (version_str or "").strip().lstrip("vV")
+    m = re.match(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+.]?(.+))?$", cleaned)
+    if not m:
+        return (0, 0, 0, 0, cleaned)
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    patch = int(m.group(3) or 0)
+    suffix = (m.group(4) or "").strip()
+    is_final = 1 if not suffix else 0
+    return (major, minor, patch, is_final, suffix)
+
+
+def _github_headers(accept: str = "application/vnd.github+json") -> dict[str, str]:
+    headers = {
+        "Accept": accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": f"uma-legacy-optimizer/{__version__}",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _is_git_checkout(script_path: Path) -> bool:
+    """Return True if script_path resides inside a git working tree."""
+    for parent in (script_path.parent, *script_path.parents):
+        if (parent / ".git").exists():
+            return True
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(script_path.parent), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        return res.returncode == 0 and res.stdout.strip().lower() == "true"
+    except Exception:
+        return False
+
+
+def _format_release_notes(body: str, max_lines: int = 8) -> str:
+    lines = [ln.rstrip() for ln in (body or "").splitlines() if ln.strip()]
+    if not lines:
+        return "(No release notes provided.)"
+    if len(lines) > max_lines:
+        return "\n".join(f"  {ln}" for ln in lines[:max_lines]) + f"\n  ... ({len(lines) - max_lines} more lines)"
+    return "\n".join(f"  {ln}" for ln in lines)
+
+
+def fetch_latest_github_release(timeout: float = 5.0) -> tuple[dict[str, Any] | None, str | None]:
+    """Query GitHub's latest published release for GITHUB_REPO.
+
+    Returns (release_info_dict, error_message).
+    """
+    if not GITHUB_REPO or GITHUB_REPO == "OWNER/REPO" or "/" not in GITHUB_REPO:
+        return None, "GITHUB_REPO is not configured yet (replace 'OWNER/REPO' with your GitHub repo)."
+
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(url, headers=_github_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None, f"No published GitHub release found yet for '{GITHUB_REPO}' (HTTP 404)."
+        if exc.code == 403:
+            return None, "GitHub API rate limit exceeded (HTTP 403). Set GITHUB_TOKEN to raise limits."
+        return None, f"GitHub API error (HTTP {exc.code}): {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, f"Could not reach GitHub: {exc}"
+    except ValueError as exc:
+        return None, f"Invalid JSON from GitHub API: {exc}"
+
+    tag_name = str(payload.get("tag_name") or "").strip()
+    if not tag_name:
+        return None, "Latest GitHub release is missing tag_name."
+
+    assets = payload.get("assets") or []
+    download_url: str | None = None
+    sha256_url: str | None = None
+
+    # Prefer exact SCRIPT_ASSET_NAME asset, then any matching .py asset, else raw.githubusercontent.com
+    for asset in assets:
+        aname = str(asset.get("name") or "")
+        aurl = str(asset.get("browser_download_url") or "")
+        if not aurl:
+            continue
+        if aname == SCRIPT_ASSET_NAME:
+            download_url = aurl
+        elif aname in (f"{SCRIPT_ASSET_NAME}.sha256", "SHA256SUMS", "checksums.sha256") or aname.endswith(".sha256"):
+            if sha256_url is None or aname == f"{SCRIPT_ASSET_NAME}.sha256":
+                sha256_url = aurl
+
+    if download_url is None:
+        for asset in assets:
+            aname = str(asset.get("name") or "")
+            aurl = str(asset.get("browser_download_url") or "")
+            if aname.endswith(".py") and aurl:
+                download_url = aurl
+                break
+
+    if download_url is None:
+        download_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{tag_name}/{SCRIPT_ASSET_NAME}"
+
+    return {
+        "tag_name": tag_name,
+        "version": tag_name.lstrip("vV"),
+        "html_url": str(payload.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases/tag/{tag_name}"),
+        "body": str(payload.get("body") or ""),
+        "download_url": download_url,
+        "sha256_url": sha256_url,
+    }, None
+
+
+def _load_update_cache() -> dict[str, Any]:
+    try:
+        if UPDATE_CACHE_PATH.exists():
+            return json.loads(UPDATE_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def _save_update_cache(info: dict[str, Any]) -> None:
+    try:
+        UPDATE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "checked_at": time.time(),
+            "repo": GITHUB_REPO,
+            "latest_tag": info.get("tag_name", ""),
+            "html_url": info.get("html_url", ""),
+        }
+        UPDATE_CACHE_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def maybe_notify_update(force: bool = False) -> None:
+    """Check for a newer GitHub release.
+
+    - Passive mode (force=False): runs at most once every 24h with a 3s timeout, failing silently offline.
+    - Explicit mode (force=True, i.e. --check-update): always queries GitHub and prints status + release notes.
+    """
+    if not force:
+        if GITHUB_REPO == "OWNER/REPO":
+            return
+        cache = _load_update_cache()
+        last_ts = float(cache.get("checked_at") or 0.0)
+        cached_repo = str(cache.get("repo") or "")
+        if cached_repo == GITHUB_REPO and (time.time() - last_ts) < UPDATE_CHECK_TTL_SECONDS:
+            cached_tag = str(cache.get("latest_tag") or "")
+            if cached_tag and parse_semver(cached_tag) > parse_semver(__version__):
+                print(f"[Update] New version available: {cached_tag} (current: v{__version__}). Run with --update to upgrade.")
+            return
+
+        info, _ = fetch_latest_github_release(timeout=3.0)
+        if not info:
+            return
+        _save_update_cache(info)
+        if parse_semver(info["tag_name"]) > parse_semver(__version__):
+            print(f"[Update] New version available: {info['tag_name']} (current: v{__version__}). Run with --update to upgrade.")
+        return
+
+    # Explicit --check-update output
+    info, err = fetch_latest_github_release(timeout=10.0)
+    if err or not info:
+        print(f"[Update Check] {err}")
+        return
+    _save_update_cache(info)
+    latest_tag = info["tag_name"]
+    if parse_semver(latest_tag) > parse_semver(__version__):
+        print(f"[Update Check] Update available: v{__version__} -> {latest_tag}")
+        print(f"Release URL: {info['html_url']}")
+        print("Release Notes:")
+        print(_format_release_notes(info["body"]))
+        print("\nRun with --update to download and install automatically.")
+    else:
+        print(f"[Update Check] Already up to date (v{__version__}; latest release: {latest_tag}).")
+
+
+def _extract_expected_sha256(checksum_text: str, asset_name: str) -> str | None:
+    """Extract a 64-hex SHA-256 digest from a .sha256 or SHA256SUMS file."""
+    fallback_hash: str | None = None
+    for raw_line in checksum_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64})(?:\s+\*?(.+))?$", line)
+        if not m:
+            continue
+        digest = m.group(1).lower()
+        fname = (m.group(2) or "").strip()
+        if not fname or Path(fname).name == asset_name:
+            return digest
+        if fallback_hash is None:
+            fallback_hash = digest
+    return fallback_hash
+
+
+def perform_self_update(force_update: bool = False) -> int:
+    """Download, verify, and atomically replace the running script from the latest GitHub release."""
+    script_path = Path(__file__).resolve()
+
+    # 1. Guard against clobbering a local git checkout
+    if _is_git_checkout(script_path) and not force_update:
+        print(f"[Update Aborted] '{script_path}' is inside a git repository.")
+        print("Run `git pull` instead to preserve local development history, or pass --force-update to override.")
+        return 1
+
+    info, err = fetch_latest_github_release(timeout=15.0)
+    if err or not info:
+        print(f"[Update Failed] {err}")
+        return 1
+
+    latest_tag = info["tag_name"]
+    if parse_semver(latest_tag) <= parse_semver(__version__) and not force_update:
+        print(f"[Update] Already on the latest version (v{__version__}; latest release: {latest_tag}).")
+        return 0
+
+    print(f"[Update] Downloading {latest_tag} from {info['download_url']} ...")
+    dl_req = urllib.request.Request(info["download_url"], headers=_github_headers("application/octet-stream"))
+    try:
+        with urllib.request.urlopen(dl_req, timeout=20.0) as resp:
+            raw_bytes = resp.read()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"[Update Failed] Download error: {exc}")
+        return 1
+
+    # 2a. Optional SHA-256 verification when a .sha256 asset is attached to the release
+    if info.get("sha256_url"):
+        try:
+            sha_req = urllib.request.Request(info["sha256_url"], headers=_github_headers("application/octet-stream"))
+            with urllib.request.urlopen(sha_req, timeout=15.0) as resp:
+                checksum_text = resp.read().decode("utf-8", errors="replace")
+            expected = _extract_expected_sha256(checksum_text, SCRIPT_ASSET_NAME)
+            if not expected:
+                print("[Update Failed] Found .sha256 release asset but could not parse a valid SHA-256 digest.")
+                return 1
+            actual = hashlib.sha256(raw_bytes).hexdigest().lower()
+            if actual != expected:
+                print(f"[Update Failed] SHA-256 mismatch!\n  Expected: {expected}\n  Actual:   {actual}")
+                return 1
+            print(f"[Update] SHA-256 verified ({actual[:12]}...).")
+        except Exception as exc:
+            print(f"[Update Failed] Could not verify .sha256 checksum: {exc}")
+            return 1
+
+    # 2b. Syntax-validate downloaded Python source via ast.parse()
+    try:
+        source_text = raw_bytes.decode("utf-8")
+        ast.parse(source_text, filename=SCRIPT_ASSET_NAME)
+    except (UnicodeDecodeError, SyntaxError) as exc:
+        print(f"[Update Failed] Downloaded file is not valid Python: {exc}")
+        return 1
+
+    # 3. Write temp file in same directory, back up existing script, preserve permissions, atomic swap
+    backup_path = script_path.with_name(script_path.name + ".bak")
+    tmp_path: Path | None = None
+    try:
+        orig_mode = script_path.stat().st_mode
+        fd, tmp_name = tempfile.mkstemp(dir=str(script_path.parent), prefix=f".{script_path.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "wb") as tf:
+            tf.write(raw_bytes)
+        os.chmod(tmp_path, orig_mode)
+        shutil.copy2(script_path, backup_path)
+        os.replace(tmp_path, script_path)
+        tmp_path = None
+    except OSError as exc:
+        if tmp_path and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        print(f"[Update Failed] Could not replace '{script_path}': {exc}")
+        return 1
+
+    _save_update_cache(info)
+    print(f"[Update] Successfully updated v{__version__} -> {latest_tag}")
+    print(f"[Update] Backup saved to: {backup_path}")
+    print("Release Notes:")
+    print(_format_release_notes(info["body"]))
+    return 0
+
 def main(args):
+    if args.version:
+        print(f"{SCRIPT_ASSET_NAME} v{__version__} ({GITHUB_REPO})")
+        return
+    if args.check_update:
+        maybe_notify_update(force=True)
+        return
+    if args.update:
+        raise SystemExit(perform_self_update(force_update=args.force_update))
+    if not args.no_update_check:
+        maybe_notify_update(force=False)
     data_dir = Path(args.data_dir)
     mdb_path = Path(args.master_mdb) if args.master_mdb else GameCatalog.auto_find_master_mdb(data_dir)
     catalog = GameCatalog(mdb_path)
@@ -1913,6 +3306,19 @@ def main(args):
     else:
         print("[Catalog] master.mdb not found; using general fallback tables + umadump inference.")
 
+    if args.tt_roster:
+        roster = build_optimal_tt_roster(
+            cards=cards,
+            vets=vets,
+            catalog=catalog,
+            max_sparks=args.tt_roster_max_sparks,
+            owned_supports=owned_supports,
+            with_decks=args.tt_roster_with_decks,
+            allow_sup_borrow=allow_sup_borrow,
+        )
+        print_tt_roster(roster, with_decks=args.tt_roster_with_decks)
+        return
+
     if args.trainee.lower() != "all":
         q = args.trainee.lower()
         owned_cids = [cid for cid in owned_cids if q in catalog.uma_db[cid][0].lower() or q == str(cid)]
@@ -1933,6 +3339,7 @@ def main(args):
                     min_fan_bonus=args.min_fan_bonus,
                     min_speed_cards=args.min_speed_cards,
                     tt_slot=sk,
+                    tt_style=args.tt_style,
                     cm_preset=args.cm_preset,
                     cm_style=args.cm_style,
                     debuff_role=args.debuff_role,
@@ -1947,7 +3354,8 @@ def main(args):
                 elif args.goal == "debuff":
                     lbl = f"{catalog.uma_db[cid][0]} — GM Debuffer ({args.debuff_role} / {args.debuff_focus})"
                 else:
-                    lbl = f"{catalog.uma_db[cid][0]} — TT {TT_SLOTS[sk][0]}"
+                    eff_st = catalog.uma_db[cid][3] if args.tt_style == "auto" else args.tt_style
+                    lbl = f"{catalog.uma_db[cid][0]} — GM TT6 {TT_SLOTS[sk][0]} ({eff_st.title()})"
                 print_support_deck(deck, lbl)
         return
 
@@ -2084,39 +3492,76 @@ def main(args):
 
     else:
         slots = list(TT_SLOTS.keys()) if args.tt_slot == "all" else [args.tt_slot]
-        own_pool = stratified_pool(vets, lambda v: v["blues"].get(5, 0) * 6 + v["blues"].get(1, 0) * 3 + v["blues"].get(3, 0) * 2.5 + v["whites_total"] * 1.8 + v["wins"] * 0.3, per_chara=6)
+        style_tag = f" / {args.tt_style.upper()}" if args.tt_style != "auto" else ""
+        five64_tag = " / +564" if args.tt_564 else ""
 
         for slot_key in slots:
-            slot_lbl = TT_SLOTS[slot_key][0].upper()
+            slot_lbl, surf_pink, surf_idx, dist_pink, dist_idx = TT_SLOTS[slot_key]
+            slot_upper = slot_lbl.upper()
+
+            def own_tt_key(v: dict) -> float:
+                spd, sta, pwr = v["blues"].get(1, 0), v["blues"].get(2, 0), v["blues"].get(3, 0)
+                if slot_key == "sprint":
+                    b_val = spd * 5.0 + pwr * 4.0
+                elif slot_key == "long":
+                    b_val = spd * 5.0 + sta * 4.5
+                elif slot_key == "med":
+                    b_val = spd * 5.0 + sta * 3.0 + pwr * 2.5
+                else:
+                    b_val = spd * 5.2 + pwr * 3.0 + sta * 1.5
+                p_val = v["pinks"].get(dist_pink, 0) * 4.0 + v["pinks"].get(surf_pink, 0) * 3.0
+                return b_val + p_val + v["whites_total"] * 1.2 + v["wins"] * 0.3
+
+            own_pool = stratified_pool(vets, own_tt_key, per_chara=6)
+
             if args.source in ("own", "both"):
                 best_own = []
                 for cid in owned_cids:
-                    combos = [r for i in range(len(own_pool)) for j in range(i + 1, len(own_pool)) if (r := score_tt_combo(catalog, cid, slot_key, own_pool[i], own_pool[j]))]
+                    combos = [
+                        r
+                        for i in range(len(own_pool))
+                        for j in range(i + 1, len(own_pool))
+                        if (r := score_tt_combo(catalog, cid, slot_key, own_pool[i], own_pool[j], tt_style=args.tt_style, tt_564=args.tt_564))
+                    ]
                     combos.sort(key=lambda x: -x["score"])
                     best_own.extend(combos[: (args.top if len(owned_cids) == 1 else 1)])
                 best_own.sort(key=lambda x: -x["score"])
-                print_results_with_deck(f"TEAM TRIALS WITMAXXING [{slot_lbl}] — OWN LEGACIES ONLY", best_own, min(args.top, 4 if args.tt_slot == "all" else args.top), owned_supports, catalog, "tt", args.fan_priority, 0, 0, slot_key, args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow)
+                print_results_with_deck(
+                    f"GM TT6 [{slot_upper}{style_tag}{five64_tag}] — OWN LEGACIES ONLY",
+                    best_own, min(args.top, 4 if args.tt_slot == "all" else args.top),
+                    owned_supports, catalog, "tt", args.fan_priority, 0, 0, slot_key,
+                    args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow,
+                    tt_style=args.tt_style,
+                )
 
             if args.source in ("borrow", "both"):
-                _, _, surf_idx, _, dist_idx = TT_SLOTS[slot_key]
                 eligible = [cid for cid in owned_cids if catalog.uma_db[cid][1][surf_idx] >= 5 and catalog.uma_db[cid][1][dist_idx] >= 5]
-                eligible.sort(key=lambda cid: (catalog.uma_db[cid][1][surf_idx] + catalog.uma_db[cid][1][dist_idx], catalog.uma_db[cid][2][4], catalog.uma_db[cid][2][0]), reverse=True)
+                if args.tt_style != "auto":
+                    st_i = STYLE_APT_IDX[args.tt_style]
+                    eligible = [cid for cid in eligible if catalog.uma_db[cid][1][st_i] >= 5]
+                eligible.sort(key=lambda cid: (catalog.uma_db[cid][1][surf_idx] + catalog.uma_db[cid][1][dist_idx], catalog.uma_db[cid][2][0], catalog.uma_db[cid][2][4]), reverse=True)
                 borrow_targets = eligible if len(owned_cids) <= 2 else eligible[:2]
                 best_borrow = []
                 for cid in borrow_targets:
-                    borrows = fetch_umamoe_borrows(catalog, cid, goal="tt", tt_slot=slot_key, data_dir=data_dir, max_followers=args.max_followers, debug_api=args.debug_api)
-                    combos = [r for p1 in own_pool for b in borrows if (r := score_tt_combo(catalog, cid, slot_key, p1, b))]
+                    borrows = fetch_umamoe_borrows(catalog, cid, goal="tt", tt_slot=slot_key, tt_564=args.tt_564, data_dir=data_dir, max_followers=args.max_followers, debug_api=args.debug_api)
+                    combos = [r for p1 in own_pool for b in borrows if (r := score_tt_combo(catalog, cid, slot_key, p1, b, tt_style=args.tt_style, tt_564=args.tt_564))]
                     combos.sort(key=lambda x: -x["score"])
                     best_borrow.extend(combos[: (args.top if len(borrow_targets) == 1 else 2)])
                 best_borrow.sort(key=lambda x: -x["score"])
-                print_results_with_deck(f"TEAM TRIALS WITMAXXING [{slot_lbl}] — 1 OWN + 1 LIVE BORROW", best_borrow, min(args.top, 4 if args.tt_slot == "all" else args.top), owned_supports, catalog, "tt", args.fan_priority, 0, 0, slot_key, args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow)
+                print_results_with_deck(
+                    f"GM TT6 [{slot_upper}{style_tag}{five64_tag}] — 1 OWN + 1 LIVE BORROW",
+                    best_borrow, min(args.top, 4 if args.tt_slot == "all" else args.top),
+                    owned_supports, catalog, "tt", args.fan_priority, 0, 0, slot_key,
+                    args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow,
+                    tt_style=args.tt_style,
+                )
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Universal Umamusume Trainee + Legacy + Support Deck Optimizer")
     p.add_argument("--data-dir", default=".", help="Directory containing umadump JSONs (card_data.json, trained_chara_data.json, support_card_data.json)")
     p.add_argument("--master-mdb", default="", help="Optional path to Umamusume master.mdb (auto-detected if omitted)")
-    p.add_argument("--goal", choices=["fan", "tt", "cm", "debuff"], default="debuff", help="'debuff' = GM Debuffer, 'cm' = GM CM Ace, 'fan' = MANT Fan Farming, 'tt' = Team Trials Witmaxxing")
+    p.add_argument("--goal", choices=["fan", "tt", "cm", "debuff"], default="debuff", help="'debuff' = GM Debuffer, 'cm' = GM CM Ace, 'fan' = MANT Fan Farming, 'tt' = Grand Masters TT6")
     p.add_argument("--debuff-role", choices=["front-drop", "end-drop", "standard"], default="end-drop", help="Debuffer positioning role (penalizes Front pinks on front-drop, End pinks on end-drop, boosts Intense Gaze on end-drop)")
     p.add_argument("--debuff-focus", choices=["speed", "stamina", "both"], default="speed", help="Debuff type priority: 'speed' (Dominator + Hesitants), 'stamina' (Murmur/Flustered/Subdued), or 'both'")
     p.add_argument("--cm-preset", choices=list(CM_PRESETS.keys()), default="cm23", help="CM preset for --goal cm / track distance for --goal debuff (cm23 = 2000m Med, cm24 = 3200m Long)")
@@ -2130,6 +3575,16 @@ if __name__ == "__main__":
     p.add_argument("--deck-only", action="store_true", help="Only print recommended support decks without scanning legacies")
     p.add_argument("--assumed-stam-stars", type=int, default=9, help="Assumed legacy Stamina stars when using --deck-only")
     p.add_argument("--tt-slot", choices=["all", "sprint", "mile", "med", "long", "dirt"], default="all", help="Team Trials distance slot")
+    p.add_argument("--tt-style", choices=["auto", "front", "pace", "late", "end"], default="auto", help="Target running style for --goal tt ('auto' uses each Uma's default style)")
+    p.add_argument("--tt-564", action="store_true", help="Boost Summer Gold Ship (564 Escapades) parent in --goal tt (off by default)")
+    p.add_argument("--tt-roster", action="store_true", help="Build the optimal 15-Uma GM TT6 roster (3 distinct styles × 5 categories, no duplicate characters)")
+    p.add_argument("--tt-roster-max-sparks", type=int, default=7, help="Max pink spark stars allowed to patch missing aptitudes to A in --tt-roster (default: 7)")
+    p.add_argument("--tt-roster-with-decks", action="store_true", help="Include the recommended GM TT6 support deck summary for each Uma in --tt-roster")
+    p.add_argument("--version", action="store_true", help="Print script version and exit")
+    p.add_argument("--check-update", action="store_true", help="Check GitHub Releases for a newer version and exit")
+    p.add_argument("--update", action="store_true", help="Download and atomically replace this script from the latest GitHub Release")
+    p.add_argument("--no-update-check", action="store_true", help="Skip the passive 24h startup update check")
+    p.add_argument("--force-update", action="store_true", help="Allow --update even inside a local git checkout or when already on the latest version")
     p.add_argument("--trainee", default="all", help="Owned trainee name/ID (e.g. 'agnes tachyon', 'grass wonder', 'mr. c.b.', or 'all')")
     p.add_argument("--max-followers", type=int, default=999, help="Max follower count for uma.moe borrows")
     p.add_argument("--top", type=int, default=6, help="Rows to print per table")

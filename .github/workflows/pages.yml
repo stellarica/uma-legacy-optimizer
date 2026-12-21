@@ -1,4 +1,4 @@
-name: Publish documentation to GitHub Pages
+name: Publish documentation and web UI to GitHub Pages
 
 on:
   push:
@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "docs/**"
+      - "uma_legacy_optimizer.py"
+      - "web_bridge.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -31,6 +33,12 @@ jobs:
         with:
           source: ./docs
           destination: ./_site
+
+      - name: Bundle Python scripts for client-side Pyodide Web UI
+        run: |
+          mkdir -p ./_site/app
+          cp uma_legacy_optimizer.py ./_site/app/uma_legacy_optimizer.py
+          cp web_bridge.py ./_site/app/web_bridge.py
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

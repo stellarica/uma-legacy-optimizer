@@ -1,8 +1,13 @@
 # Uma Legacy Optimizer Documentation
 
-The Uma Legacy Optimizer is a Python CLI for evaluating inheritance sparks,
-support decks, and account-wide Team Trials rosters from `umadump` exports.
+The Uma Legacy Optimizer is a Python CLI and browser dashboard for evaluating
+inheritance sparks, support decks, and account-wide Team Trials rosters from
+`umadump` exports.
 
+- **[Launch Interactive Web UI (Client-Side Pyodide)](app/)**: run the
+  optimizer directly in your browser from your `umadump` JSONs (nothing is
+  uploaded), or pair it with `web_server.py` locally for `master.mdb` and live
+  `uma.moe` borrows.
 - [Strategy and scoring reference](STRATEGIES/): scoring terms, roster selection,
   support deck templates, and mode-specific constraints.
 - [Release and maintenance guide](RELEASING/): smoke tests, versioned releases,

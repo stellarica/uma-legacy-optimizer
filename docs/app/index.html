@@ -1,0 +1,1531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Uma Legacy Optimizer — Web UI</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121a30;
+      --panel-2: #17223d;
+      --card: #16203a;
+      --border: #263457;
+      --border-hi: #3a4f82;
+      --text: #e7edf8;
+      --muted: #94a3c4;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --purple: #c084fc;
+      --red: #f87171;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: radial-gradient(1200px 600px at 15% -10%, #17254a 0%, var(--bg) 60%);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Top Header */
+    header {
+      position: sticky; top: 0; z-index: 30;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 16, 32, 0.85);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #38bdf8, #818cf8 60%, #fb7185);
+      display: grid; place-items: center; font-weight: 800; color: #071022; font-size: 16px;
+      box-shadow: 0 4px 16px rgba(56, 189, 248, 0.25);
+    }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand small { display: block; color: var(--muted); font-size: 12px; }
+    .header-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Pills / Badges */
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      white-space: nowrap;
+    }
+    .pill.green { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.35); color: #6ee7b7; }
+    .pill.blue  { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+    .pill.pink  { background: rgba(251, 113, 133, 0.13); border-color: rgba(251, 113, 133, 0.38); color: #fda4af; }
+    .pill.amber { background: rgba(251, 191, 36, 0.13); border-color: rgba(251, 191, 36, 0.38); color: #fcd34d; }
+    .pill.purple{ background: rgba(192, 132, 252, 0.14); border-color: rgba(192, 132, 252, 0.38); color: #d8b4fe; }
+    .pill.red   { background: rgba(248, 113, 113, 0.13); border-color: rgba(248, 113, 113, 0.38); color: #fca5a5; }
+    .pill.muted { color: var(--muted); font-weight: 500; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+
+    /* Layout */
+    .layout {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 20px;
+      max-width: 1520px;
+      margin: 0 auto;
+      padding: 20px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; padding: 14px; }
+    }
+
+    /* Sidebar */
+    aside {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      position: sticky; top: 76px;
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+    }
+    @media (max-width: 980px) {
+      aside { position: static; max-height: none; }
+    }
+    .sec-title {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: var(--muted); font-weight: 700; margin: 16px 0 8px;
+    }
+    .sec-title:first-child { margin-top: 0; }
+
+    /* Mode Selector */
+    .mode-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    }
+    .mode-btn {
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 9px; padding: 8px 10px; cursor: pointer; text-align: left;
+      font-family: inherit; font-size: 12.5px; font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .mode-btn small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+    .mode-btn:hover { border-color: var(--border-hi); background: #1d2b4c; }
+    .mode-btn.active {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(129, 140, 248, 0.2));
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+
+    /* Form Controls */
+    .field { margin-bottom: 10px; }
+    .field label {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 600;
+    }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    input[type="text"], input[type="number"], select {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      background: #0d1427; border: 1px solid var(--border); color: var(--text);
+      font-family: inherit; font-size: 13px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .check-row {
+      display: flex; align-items: center; gap: 8px; margin: 7px 0; cursor: pointer;
+      font-size: 12.5px; color: var(--text);
+    }
+    .check-row input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+
+    /* File Dropzone (Pyodide Static Mode) */
+    .dropzone {
+      border: 1.5px dashed var(--border-hi);
+      border-radius: 10px;
+      padding: 12px;
+      background: rgba(13, 20, 39, 0.65);
+      text-align: center;
+      transition: all 0.15s ease;
+    }
+    .dropzone.drag { border-color: var(--accent); background: rgba(56, 189, 248, 0.1); }
+    .dropzone p { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+    .file-checklist {
+      display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; margin-top: 8px;
+    }
+    .btn-row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); color: var(--text); font-family: inherit;
+      font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--border-hi); background: #203057; }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn.primary {
+      width: 100%; padding: 11px 14px; font-size: 14px;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      border-color: transparent; color: #fff;
+      box-shadow: 0 6px 18px rgba(14, 165, 233, 0.28);
+    }
+    .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn.sm { padding: 5px 9px; font-size: 11.5px; }
+
+    /* Main Content */
+    main { min-width: 0; }
+    .banner {
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 14px 16px; margin-bottom: 16px;
+    }
+    .banner.warn { border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); }
+    .banner.err  { border-color: rgba(248, 113, 113, 0.5); background: rgba(248, 113, 113, 0.1); color: #fecaca; }
+    .cli-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: #090e1c; border: 1px solid var(--border); border-radius: 9px;
+      padding: 8px 12px; margin-top: 10px;
+    }
+    .cli-bar code {
+      font-family: var(--mono); font-size: 12px; color: #93c5fd;
+      overflow-x: auto; white-space: nowrap; display: block;
+    }
+    .import-bar {
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px 14px; margin-bottom: 16px;
+    }
+    .import-bar-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .import-bar-head label {
+      font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.07em;
+      color: var(--muted); font-weight: 700;
+    }
+    .import-row {
+      display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap;
+    }
+    .import-row input[type="text"] {
+      flex: 1 1 320px; font-family: var(--mono); font-size: 12.5px;
+      background: #090e1c; color: #cbd5e1;
+    }
+    .import-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .btn.accent {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.25), rgba(99, 102, 241, 0.3));
+      border-color: rgba(56, 189, 248, 0.55); color: #e0f2fe;
+    }
+    .btn.accent:hover:not(:disabled) {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.38), rgba(99, 102, 241, 0.42));
+      border-color: var(--accent);
+    }
+
+    /* Tabs */
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+    .tab-btn {
+      padding: 7px 14px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--panel); color: var(--muted); cursor: pointer;
+      font-family: inherit; font-size: 13px; font-weight: 600;
+    }
+    .tab-btn.active { background: var(--panel-2); color: var(--text); border-color: var(--accent); }
+    .search-inline { margin-left: auto; width: 220px; }
+
+    /* Result Cards */
+    .result-list { display: flex; flex-direction: column; gap: 12px; }
+    .combo-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 14px 16px; transition: border-color 0.15s ease;
+    }
+    .combo-card:hover { border-color: var(--border-hi); }
+    .combo-card.top-pick { border-color: rgba(56, 189, 248, 0.55); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.2); }
+    .combo-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .combo-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .rank-badge {
+      min-width: 30px; height: 26px; padding: 0 8px; border-radius: 7px;
+      background: #0d152a; border: 1px solid var(--border-hi);
+      display: inline-flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 12.5px; color: var(--accent);
+    }
+    .score-badge {
+      font-family: var(--mono); font-size: 15px; font-weight: 800; color: #fff;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(99, 102, 241, 0.28));
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      padding: 3px 10px; border-radius: 8px;
+    }
+    .trainee-name { font-size: 15.5px; font-weight: 700; }
+    .detail-text { font-size: 12px; color: var(--muted); }
+
+    .parents-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;
+    }
+    @media (max-width: 720px) { .parents-grid { grid-template-columns: 1fr; } }
+    .parent-box {
+      background: #0f172b; border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px;
+    }
+    .parent-box.borrow { border-color: rgba(192, 132, 252, 0.45); }
+    .parent-lbl { font-weight: 700; font-size: 13px; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .parent-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .spark-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 7px; }
+    .spark-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; margin-right: 2px; }
+
+    /* Support Deck Grid */
+    .deck-panel {
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px; margin-top: 16px;
+    }
+    .deck-header {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .deck-header h3 { margin: 0 0 4px; font-size: 15px; }
+    .deck-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+    }
+    @media (max-width: 1100px) { .deck-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 640px)  { .deck-grid { grid-template-columns: 1fr; } }
+    .sup-card {
+      background: #0e162a; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .sup-card.borrow { border-color: rgba(192, 132, 252, 0.55); background: rgba(192, 132, 252, 0.05); }
+    .sup-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .sup-name { font-weight: 700; font-size: 13px; line-height: 1.3; }
+    .sup-stats { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+    .sup-note { font-size: 11.5px; color: #a5b4fc; line-height: 1.35; }
+    .type-badge {
+      padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 800; text-transform: uppercase;
+    }
+    .t-Spd  { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+    .t-Stam { background: rgba(248, 113, 113, 0.2); color: #fca5a5; }
+    .t-Pow  { background: rgba(251, 191, 36, 0.2); color: #fcd34d; }
+    .t-Guts { background: rgba(251, 113, 133, 0.2); color: #fda4af; }
+    .t-Wit  { background: rgba(52, 211, 153, 0.2); color: #6ee7b7; }
+    .t-Grp, .t-Pal { background: rgba(192, 132, 252, 0.22); color: #d8b4fe; }
+
+    /* TT6 Roster Grid */
+    .roster-cat {
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 14px 16px; margin-bottom: 14px;
+    }
+    .roster-cat-head {
+      display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;
+    }
+    .roster-cat-head h3 { margin: 0; font-size: 15px; }
+    .roster-trio {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+    }
+    @media (max-width: 900px) { .roster-trio { grid-template-columns: 1fr; } }
+    .roster-uma {
+      background: #0f172b; border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .roster-uma.ace { border-color: rgba(251, 191, 36, 0.55); box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.15); }
+    .roster-uma details { margin-top: 4px; font-size: 12px; }
+    .roster-uma summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+
+    /* Empty / Loading */
+    .empty-state {
+      text-align: center; padding: 54px 20px;
+      background: var(--panel); border: 1px dashed var(--border-hi); border-radius: var(--radius);
+      color: var(--muted);
+    }
+    .empty-state h2 { color: var(--text); margin: 0 0 8px; font-size: 18px; }
+    .spinner {
+      display: inline-block; width: 16px; height: 16px;
+      border: 2px solid rgba(255,255,255,0.25); border-top-color: #fff;
+      border-radius: 50%; animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .hidden { display: none !important; }
+    details.json-drawer { margin-top: 16px; }
+    details.json-drawer summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+    details.json-drawer pre {
+      background: #080d1a; border: 1px solid var(--border); border-radius: 9px;
+      padding: 12px; overflow: auto; max-height: 360px; font-family: var(--mono); font-size: 11.5px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-logo">U</div>
+      <div>
+        <h1>Uma Legacy Optimizer</h1>
+        <small>Interactive UI for <a href="https://github.com/stellarica/uma-legacy-optimizer" target="_blank" rel="noreferrer">stellarica/uma-legacy-optimizer</a></small>
+      </div>
+    </div>
+    <div class="header-status">
+      <span id="modePill" class="pill blue"><span class="dot"></span> Detecting runtime...</span>
+      <span id="mdbPill" class="pill muted hidden"></span>
+      <span id="countsPill" class="pill muted hidden"></span>
+      <a id="docsLink" class="pill" href="../">Docs</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <!-- Static GitHub Pages File Loader (hidden automatically in Local Server mode) -->
+      <div id="staticLoaderBox" class="hidden">
+        <div class="sec-title">1. Account Exports (100% Client-Side)</div>
+        <div id="dropzone" class="dropzone">
+          <p>Drop your <code>umadump</code> folder or select the 3 JSONs (+ optional <code>master.mdb</code>). Nothing is uploaded.</p>
+          <div class="btn-row">
+            <label class="btn sm">
+              Pick Folder
+              <input id="folderInput" type="file" webkitdirectory directory multiple hidden />
+            </label>
+            <label class="btn sm">
+              Pick Files
+              <input id="filesInput" type="file" accept=".json,.mdb" multiple hidden />
+            </label>
+          </div>
+          <div id="fileChecklist" class="file-checklist">
+            <span class="pill muted" data-f="card_data.json">card_data.json</span>
+            <span class="pill muted" data-f="trained_chara_data.json">trained_chara_data.json</span>
+            <span class="pill muted" data-f="support_card_data.json">support_card_data.json</span>
+            <span class="pill muted" data-f="master.mdb">master.mdb (opt)</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="localToolbar" class="hidden" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
+        <span class="sec-title" style="margin:0;">Local Account Loaded</span>
+        <button id="reloadBtn" class="btn sm" type="button">Reload JSONs</button>
+      </div>
+
+      <div class="sec-title">Mode</div>
+      <div class="mode-grid" id="modeGrid">
+        <button class="mode-btn active" data-mode="parent" type="button">Parent Farm<small>GP sparks &amp; whites</small></button>
+        <button class="mode-btn" data-mode="cm" type="button">CM Ace<small>CM23 / CM24 build</small></button>
+        <button class="mode-btn" data-mode="tt_roster" type="button">TT6 Roster<small>15-Uma solver</small></button>
+        <button class="mode-btn" data-mode="tt" type="button">TT6 Single<small>1 slot / Uma</small></button>
+        <button class="mode-btn" data-mode="debuff" type="button">GM Debuffer<small>Dominator / Stam</small></button>
+        <button class="mode-btn" data-mode="fan" type="button">MANT Fan<small>Fan &amp; Race bonus</small></button>
+      </div>
+
+      <!-- Trainee / Target pickers -->
+      <div id="traineeGroup">
+        <div class="sec-title">Target Uma</div>
+        <div class="field">
+          <label for="traineeInput">Trainee (owned) <span style="font-weight:400;">"all" for full box</span></label>
+          <input id="traineeInput" type="text" list="ownedUmaList" value="all" placeholder="e.g. mejiro ryan, mr. c.b., all" />
+          <datalist id="ownedUmaList"></datalist>
+        </div>
+      </div>
+
+      <!-- Parent-only fields -->
+      <div id="parentFields">
+        <div class="row-2">
+          <div class="field">
+            <label for="targetAceInput">Target Ace</label>
+            <input id="targetAceInput" type="text" list="catalogUmaList" placeholder="e.g. mr. c.b." />
+          </div>
+          <div class="field">
+            <label for="coParentInput">Co-Parent (excl.)</label>
+            <input id="coParentInput" type="text" list="catalogUmaList" placeholder="e.g. mejiro dober" />
+          </div>
+        </div>
+        <datalist id="catalogUmaList"></datalist>
+        <div class="row-2">
+          <div class="field">
+            <label for="parentBlue">Target OWN Blue</label>
+            <select id="parentBlue">
+              <option value="auto">Auto (CM top)</option>
+              <option value="pow">Power</option>
+              <option value="spd">Speed</option>
+              <option value="sta">Stamina</option>
+              <option value="gut">Guts</option>
+              <option value="wit">Wit</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="parentPink">Target OWN Pink</label>
+            <select id="parentPink">
+              <option value="auto">Auto (CM dist)</option>
+              <option value="med">Medium</option>
+              <option value="long">Long</option>
+              <option value="turf">Turf</option>
+              <option value="mile">Mile</option>
+              <option value="sprint">Sprint</option>
+              <option value="dirt">Dirt</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- CM preset / style (Parent, CM, Debuff) -->
+      <div id="cmFields">
+        <div class="sec-title">Track &amp; Style</div>
+        <div class="row-2">
+          <div class="field">
+            <label for="cmPreset">CM Preset</label>
+            <select id="cmPreset">
+              <option value="cm23">CM23 (2000m Med)</option>
+              <option value="cm24">CM24 (3200m Long)</option>
+            </select>
+          </div>
+          <div class="field" id="cmStyleWrap">
+            <label for="cmStyle">Running Style</label>
+            <select id="cmStyle">
+              <option value="end">End Closer</option>
+              <option value="late">Late Surger</option>
+              <option value="pace">Pace Chaser</option>
+              <option value="front">Front Runner</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Debuffer fields -->
+      <div id="debuffFields" class="hidden">
+        <div class="row-2">
+          <div class="field">
+            <label for="debuffRole">Debuff Role</label>
+            <select id="debuffRole">
+              <option value="end-drop">End-Drop</option>
+              <option value="front-drop">Front-Drop</option>
+              <option value="standard">Standard</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="debuffFocus">Debuff Focus</label>
+            <select id="debuffFocus">
+              <option value="speed">Speed</option>
+              <option value="stamina">Stamina</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- TT Single fields -->
+      <div id="ttFields" class="hidden">
+        <div class="sec-title">Team Trials Slot</div>
+        <div class="row-2">
+          <div class="field">
+            <label for="ttSlot">Distance Slot</label>
+            <select id="ttSlot">
+              <option value="all">All 5 Slots</option>
+              <option value="sprint">Turf Sprint</option>
+              <option value="mile">Turf Mile</option>
+              <option value="med">Turf Medium</option>
+              <option value="long">Turf Long</option>
+              <option value="dirt">Dirt Mile</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ttStyle">Running Style</label>
+            <select id="ttStyle">
+              <option value="auto">Auto</option>
+              <option value="front">Front</option>
+              <option value="pace">Pace</option>
+              <option value="late">Late</option>
+              <option value="end">End</option>
+            </select>
+          </div>
+        </div>
+        <label class="check-row"><input id="tt564" type="checkbox" /> Boost Summer Gold Ship (564 Escapades)</label>
+      </div>
+
+      <!-- TT Roster fields -->
+      <div id="ttRosterFields" class="hidden">
+        <div class="sec-title">15-Uma Roster Solver</div>
+        <div class="field">
+          <label for="ttRosterMaxSparks">Max Pink Patch Sparks</label>
+          <input id="ttRosterMaxSparks" type="number" min="0" max="12" value="7" />
+        </div>
+        <label class="check-row"><input id="ttRosterWithDecks" type="checkbox" checked /> Include recommended GM TT6 deck per Uma</label>
+      </div>
+
+      <!-- Fan fields -->
+      <div id="fanFields" class="hidden">
+        <div class="sec-title">MANT Fan Options</div>
+        <div class="field">
+          <label for="fanPriority">Deck Priority</label>
+          <select id="fanPriority">
+            <option value="balance">Balance</option>
+            <option value="fan">Max Fan Bonus</option>
+            <option value="race">Max Race Bonus</option>
+          </select>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="minFanBonus">Min Fan %</label>
+            <input id="minFanBonus" type="number" min="0" max="300" value="120" />
+          </div>
+          <div class="field">
+            <label for="minSpeedCards">Min Speed Cards</label>
+            <input id="minSpeedCards" type="number" min="0" max="5" value="1" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Shared Legacy & Support Options -->
+      <div class="sec-title">Legacies &amp; Supports</div>
+      <div id="sourceGroup" class="row-2">
+        <div class="field">
+          <label for="sourceSelect">Legacy Source</label>
+          <select id="sourceSelect">
+            <option value="own">Own Only</option>
+            <option value="borrow">1 Own + Borrow</option>
+            <option value="both">Both</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="topN">Top Results</label>
+          <input id="topN" type="number" min="1" max="25" value="8" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="supportBorrow">Support Borrow</label>
+          <select id="supportBorrow">
+            <option value="auto">5 Own + 1 MLB</option>
+            <option value="none">6 Owned Only</option>
+          </select>
+        </div>
+        <div class="field" id="maxFollowersWrap">
+          <label for="maxFollowers">Max Followers</label>
+          <input id="maxFollowers" type="number" min="1" max="10000" value="999" />
+        </div>
+      </div>
+      <label class="check-row"><input id="useCurrentLevel" type="checkbox" /> Score supports at current level (not max for LB)</label>
+      <label id="deckOnlyWrap" class="check-row"><input id="deckOnly" type="checkbox" /> Deck recommendation only (skip legacies)</label>
+      <div id="assumedStamWrap" class="field hidden">
+        <label for="assumedStam">Assumed Legacy Stamina ★</label>
+        <input id="assumedStam" type="number" min="0" max="18" value="9" />
+      </div>
+
+      <div style="margin-top: 14px;">
+        <button id="runBtn" class="btn primary" type="button" disabled>Run Optimizer</button>
+      </div>
+    </aside>
+
+    <main>
+      <div class="import-bar">
+        <div class="import-bar-head">
+          <label for="cliImportInput">Import CLI Command</label>
+          <span style="font-size:11.5px; color:var(--muted);">Paste a full command or flags — fills all UI fields &amp; runs (Enter = Import &amp; Run)</span>
+        </div>
+        <div class="import-row">
+          <input id="cliImportInput" type="text" placeholder="python uma_legacy_optimizer.py --goal parent --cm-preset cm23 --cm-style end --trainee 'mejiro ryan' --target-ace 'mr. c.b.' --source borrow" />
+          <div class="import-actions">
+            <button id="importFillBtn" class="btn sm" type="button" title="Parse command and fill UI fields without running">Fill Only</button>
+            <button id="importRunBtn" class="btn sm accent" type="button" title="Parse command, fill UI fields, and run optimizer">Import &amp; Run</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="noticeBox" class="banner hidden"></div>
+      <div id="errorBox" class="banner err hidden"></div>
+
+      <div id="summaryBar" class="banner hidden">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div id="summaryTitle" style="font-weight:700; font-size:15px;"></div>
+          <div id="summaryMeta" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+        </div>
+        <div class="cli-bar">
+          <code id="cliCmd"></code>
+          <button id="copyCliBtn" class="btn sm" type="button">Copy CLI</button>
+        </div>
+      </div>
+
+      <div id="resultsRoot">
+        <div class="empty-state">
+          <h2>Ready to Optimize</h2>
+          <p id="emptyDesc">Detecting environment...</p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      runtime: "detecting", // "local" | "pyodide"
+      pyodide: null,
+      pyReady: false,
+      mode: "parent",
+      filesLoaded: {
+        "card_data.json": false,
+        "trained_chara_data.json": false,
+        "support_card_data.json": false,
+        "master.mdb": false,
+      },
+      account: null,
+      lastResult: null,
+      activeSectionIdx: 0,
+      filterText: "",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function showError(msg) {
+      const box = $("errorBox");
+      if (!msg) { box.classList.add("hidden"); box.textContent = ""; return; }
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    }
+
+    function showNotice(html, isWarn = false) {
+      const box = $("noticeBox");
+      if (!html) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+      box.innerHTML = html;
+      box.className = "banner" + (isWarn ? " warn" : "");
+    }
+
+    function updateModeUI() {
+      document.querySelectorAll(".mode-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.mode === state.mode);
+      });
+      const m = state.mode;
+      const isRoster = m === "tt_roster";
+      $("traineeGroup").classList.toggle("hidden", isRoster);
+      $("parentFields").classList.toggle("hidden", m !== "parent");
+      $("cmFields").classList.toggle("hidden", !["parent", "cm", "debuff"].includes(m));
+      $("cmStyleWrap").classList.toggle("hidden", m === "debuff");
+      $("debuffFields").classList.toggle("hidden", m !== "debuff");
+      $("ttFields").classList.toggle("hidden", m !== "tt");
+      $("ttRosterFields").classList.toggle("hidden", !isRoster);
+      $("fanFields").classList.toggle("hidden", m !== "fan");
+      $("sourceGroup").classList.toggle("hidden", isRoster || $("deckOnly").checked);
+      $("deckOnlyWrap").classList.toggle("hidden", isRoster);
+      $("assumedStamWrap").classList.toggle("hidden", isRoster || !$("deckOnly").checked);
+      $("maxFollowersWrap").classList.toggle("hidden", isRoster || $("sourceSelect").value === "own" || $("deckOnly").checked);
+    }
+
+    function populateAccount(info) {
+      state.account = info;
+      const mdb = $("mdbPill");
+      mdb.classList.remove("hidden");
+      if (info.from_mdb) {
+        mdb.className = "pill green";
+        mdb.textContent = "master.mdb: Exact DB";
+      } else {
+        mdb.className = "pill amber";
+        mdb.textContent = "Fallback Tables (no master.mdb)";
+      }
+      const cp = $("countsPill");
+      cp.classList.remove("hidden");
+      cp.textContent = `${info.counts.owned_umas} Umas · ${info.counts.veterans} Vets · ${info.counts.supports} Supports`;
+
+      const ownedList = $("ownedUmaList");
+      ownedList.innerHTML = '<option value="all"></option>' + (info.owned_umas || [])
+        .map((u) => `<option value="${esc(u.name)}">${esc(u.name)} (${u.rarity}★)</option>`)
+        .join("");
+
+      const catList = $("catalogUmaList");
+      catList.innerHTML = (info.catalog_umas || [])
+        .map((u) => `<option value="${esc(u.name)}"></option>`)
+        .join("");
+
+      $("runBtn").disabled = false;
+    }
+
+    function updateFileChecklist() {
+      document.querySelectorAll("#fileChecklist .pill").forEach((el) => {
+        const fn = el.dataset.f;
+        const ok = !!state.filesLoaded[fn];
+        el.className = "pill " + (ok ? "green" : "muted");
+        el.textContent = (ok ? "✓ " : "") + fn + (fn === "master.mdb" && !ok ? " (opt)" : "");
+      });
+    }
+
+    async function initRuntime() {
+      // 1. Try Local Native Companion Server first (/api/health)
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.mode === "local") {
+            state.runtime = "local";
+            if (!data.ok) {
+              $("modePill").className = "pill amber";
+              $("modePill").innerHTML = '<span class="dot"></span> Local Server (check --data-dir)';
+              showError(data.error || "Failed to load local umadump JSONs.");
+              return;
+            }
+            $("modePill").className = "pill green";
+            $("modePill").innerHTML = `<span class="dot"></span> Local Native v${esc(data.version)}`;
+            const dl = $("docsLink");
+            if (dl) { dl.href = "https://stellarica.github.io/uma-legacy-optimizer/"; dl.target = "_blank"; dl.rel = "noreferrer"; }
+            $("localToolbar").classList.remove("hidden");
+            populateAccount(data);
+            if (!data.has_umamoe_env) {
+              showNotice('<strong>Tip:</strong> No <code>.env</code> with <code>UMAMOE_API_KEY</code> detected — <strong>Own Only</strong> works immediately; add <code>.env</code> to enable live <code>uma.moe</code> borrows.', false);
+            } else {
+              $("sourceSelect").value = "both";
+              updateModeUI();
+            }
+            $("emptyDesc").textContent = "Account loaded from disk. Pick a mode on the left and click Run Optimizer.";
+            return;
+          }
+        }
+      } catch (_) {
+        // Not running under web_server.py; fall through to GitHub Pages Pyodide mode
+      }
+
+      // 2. Static GitHub Pages (Pyodide WebAssembly) mode
+      state.runtime = "pyodide";
+      $("modePill").className = "pill blue";
+      $("modePill").innerHTML = '<span class="dot"></span> GitHub Pages · Loading Pyodide...';
+      $("staticLoaderBox").classList.remove("hidden");
+      $("sourceSelect").value = "own";
+      // Disable live uma.moe borrow in browser mode due to CORS
+      [...$("sourceSelect").options].forEach((opt) => {
+        if (opt.value !== "own") opt.disabled = true;
+      });
+      updateModeUI();
+      $("emptyDesc").textContent = "Drop your umadump folder (card_data.json, trained_chara_data.json, support_card_data.json, plus optional master.mdb) on the left. Everything runs locally in your browser via WebAssembly.";
+      showNotice('<strong>Static GitHub Pages Mode:</strong> Runs <code>uma_legacy_optimizer.py</code> 100% locally in your browser via Pyodide WebAssembly. Live <code>uma.moe</code> borrow queries are disabled here due to browser CORS — run <code>python web_server.py --data-dir ./dump_out</code> locally for instant auto-loaded files &amp; live borrows.', false);
+
+      try {
+        await bootPyodide();
+      } catch (err) {
+        $("modePill").className = "pill red";
+        $("modePill").innerHTML = '<span class="dot"></span> Pyodide Load Failed';
+        showError("Could not initialize Pyodide: " + err.message);
+      }
+    }
+
+    async function fetchTextFirst(urls) {
+      let lastErr = null;
+      for (const u of urls) {
+        try {
+          const r = await fetch(u, { cache: "no-store" });
+          if (r.ok) return await r.text();
+          lastErr = new Error(`${u} -> HTTP ${r.status}`);
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error("Failed to fetch Python scripts.");
+    }
+
+    async function bootPyodide() {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js";
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("Failed to load Pyodide CDN script."));
+        document.head.appendChild(s);
+      });
+
+      const pyodide = await loadPyodide();
+      $("modePill").innerHTML = '<span class="dot"></span> Loading sqlite3 &amp; scripts...';
+      await pyodide.loadPackage("sqlite3");
+
+      const [optSrc, bridgeSrc] = await Promise.all([
+        fetchTextFirst(["./uma_legacy_optimizer.py", "../../uma_legacy_optimizer.py"]),
+        fetchTextFirst(["./web_bridge.py", "../../web_bridge.py"]),
+      ]);
+
+      pyodide.FS.mkdirTree("/app");
+      pyodide.FS.mkdirTree("/data");
+      pyodide.FS.writeFile("/app/uma_legacy_optimizer.py", optSrc);
+      pyodide.FS.writeFile("/app/web_bridge.py", bridgeSrc);
+      await pyodide.runPythonAsync(`
+import sys
+if "/app" not in sys.path:
+    sys.path.insert(0, "/app")
+import uma_legacy_optimizer, web_bridge
+`);
+      const ver = pyodide.runPython("getattr(uma_legacy_optimizer, '__version__', 'dev')");
+      state.pyodide = pyodide;
+      state.pyReady = true;
+      $("modePill").className = "pill blue";
+      $("modePill").innerHTML = `<span class="dot"></span> Browser Pyodide v${esc(ver)}`;
+      await maybeInspectPyodideAccount();
+    }
+
+    async function handleDroppedFiles(fileList) {
+      showError("");
+      const wanted = new Set(["card_data.json", "trained_chara_data.json", "support_card_data.json", "master.mdb"]);
+      let accepted = 0;
+      for (const file of fileList) {
+        const base = file.name.split("/").pop();
+        if (!wanted.has(base)) continue;
+        const buf = new Uint8Array(await file.arrayBuffer());
+        if (!state.pyodide) {
+          // Queue until Pyodide finishes loading
+          window.__pendingFiles = window.__pendingFiles || {};
+          window.__pendingFiles[base] = buf;
+        } else {
+          state.pyodide.FS.writeFile("/data/" + base, buf);
+        }
+        state.filesLoaded[base] = true;
+        accepted++;
+      }
+      updateFileChecklist();
+      if (accepted === 0) {
+        showError("No matching umadump files found (expected card_data.json, trained_chara_data.json, support_card_data.json, or master.mdb).");
+        return;
+      }
+      await maybeInspectPyodideAccount();
+    }
+
+    async function maybeInspectPyodideAccount() {
+      if (!state.pyReady) return;
+      if (window.__pendingFiles) {
+        for (const [k, buf] of Object.entries(window.__pendingFiles)) {
+          state.pyodide.FS.writeFile("/data/" + k, buf);
+        }
+        window.__pendingFiles = null;
+      }
+      const req = ["card_data.json", "trained_chara_data.json", "support_card_data.json"];
+      if (!req.every((f) => state.filesLoaded[f])) return;
+      try {
+        const mdbArg = state.filesLoaded["master.mdb"] ? "/data/master.mdb" : "";
+        state.pyodide.globals.set("_mdb_arg", mdbArg);
+        const raw = await state.pyodide.runPythonAsync(`
+import json, web_bridge
+json.dumps(web_bridge.inspect_account("/data", master_mdb=_mdb_arg))
+`);
+        const info = JSON.parse(raw);
+        populateAccount(info);
+        $("emptyDesc").textContent = "Account loaded in browser memory. Configure options on the left and click Run Optimizer.";
+      } catch (err) {
+        showError("Failed to parse uploaded account files: " + err.message);
+      }
+    }
+
+    function collectParams() {
+      const m = state.mode;
+      const isRoster = m === "tt_roster";
+      return {
+        goal: isRoster ? "tt" : m,
+        tt_roster: isRoster,
+        trainee: $("traineeInput").value.trim() || "all",
+        target_ace: $("targetAceInput").value.trim(),
+        co_parent: $("coParentInput").value.trim(),
+        parent_blue: $("parentBlue").value,
+        parent_pink: $("parentPink").value,
+        cm_preset: $("cmPreset").value,
+        cm_style: $("cmStyle").value,
+        debuff_role: $("debuffRole").value,
+        debuff_focus: $("debuffFocus").value,
+        tt_slot: $("ttSlot").value,
+        tt_style: $("ttStyle").value,
+        tt_564: $("tt564").checked,
+        tt_roster_max_sparks: Number($("ttRosterMaxSparks").value) || 7,
+        tt_roster_with_decks: $("ttRosterWithDecks").checked,
+        fan_priority: $("fanPriority").value,
+        min_fan_bonus: Number($("minFanBonus").value) || 120,
+        min_speed_cards: Number($("minSpeedCards").value) || 1,
+        source: state.runtime === "pyodide" ? "own" : $("sourceSelect").value,
+        top: Number($("topN").value) || 8,
+        support_borrow: $("supportBorrow").value,
+        max_followers: Number($("maxFollowers").value) || 999,
+        use_current_level: $("useCurrentLevel").checked,
+        deck_only: !isRoster && $("deckOnly").checked,
+        assumed_stam_stars: Number($("assumedStam").value) || 9,
+      };
+    }
+
+    async function runOptimizer() {
+      showError("");
+      const btn = $("runBtn");
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Running...';
+
+      const params = collectParams();
+      try {
+        let data;
+        if (state.runtime === "local") {
+          const res = await fetch("/api/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(params),
+          });
+          data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        } else {
+          if (!state.pyReady) throw new Error("Pyodide is still loading.");
+          params.data_dir = "/data";
+          if (state.filesLoaded["master.mdb"]) params.master_mdb = "/data/master.mdb";
+          state.pyodide.globals.set("_params_json", JSON.stringify(params));
+          const raw = await state.pyodide.runPythonAsync(`
+import json, web_bridge
+json.dumps(web_bridge.run_optimizer(json.loads(_params_json)))
+`);
+          data = JSON.parse(raw);
+        }
+        state.lastResult = data;
+        state.activeSectionIdx = 0;
+        state.filterText = "";
+        renderResult(data);
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run Optimizer";
+      }
+    }
+
+    function renderSparkPills(csvStr, cls) {
+      if (!csvStr || csvStr === "None") return '<span class="pill muted">None</span>';
+      return csvStr.split(",").map((s) => s.trim()).filter(Boolean)
+        .map((tok) => `<span class="pill ${cls}">${esc(tok)}</span>`)
+        .join("");
+    }
+
+    function renderDeckPanel(deck, headerText) {
+      if (!deck) {
+        return `<div class="deck-panel"><div class="deck-header"><h3>Recommended Support Deck — ${esc(headerText)}</h3></div><p style="color:var(--muted);margin:0;">Could not assemble a legal 6-card deck from available supports.</p></div>`;
+      }
+      const fanWarn = !deck.meets_min_fan
+        ? `<span class="pill amber">⚠ Below ${deck.min_fan_bonus}% Fan Target</span>`
+        : "";
+      const covered = (deck.covered_whites && deck.covered_whites.length)
+        ? `<div class="spark-row" style="margin-bottom:12px;"><span class="spark-label">CM Hints</span>${deck.covered_whites.map((x) => `<span class="pill green">${esc(x)}</span>`).join("")}</div>`
+        : ((deck.covered_debuffs && deck.covered_debuffs.length)
+            ? `<div class="spark-row" style="margin-bottom:12px;"><span class="spark-label">Debuffs</span>${deck.covered_debuffs.map((x) => `<span class="pill purple">${esc(x)}</span>`).join("")}</div>`
+            : "");
+
+      const cardsHtml = (deck.cards || []).map((c) => {
+        const tag = c.is_borrow
+          ? '<span class="pill purple">FRIEND BORROW</span>'
+          : `<span class="pill muted">OWN LB${c.lb}</span>`;
+        return `
+          <div class="sup-card ${c.is_borrow ? "borrow" : ""}">
+            <div class="sup-top">
+              <span class="type-badge t-${esc(c.type_label)}">${esc(c.type_label)}</span>
+              ${tag}
+            </div>
+            <div class="sup-name">${esc(c.name)}</div>
+            <div class="sup-stats">TE:${c.te}% · RB:${c.rb}% · Fan:${c.fan}% · SP:+${c.sp}</div>
+            ${c.note ? `<div class="sup-note">${esc(c.note)}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="deck-panel">
+          <div class="deck-header">
+            <div>
+              <h3>Recommended Support Deck — ${esc(headerText)}</h3>
+              <div class="detail-text">${esc(deck.template)}</div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${fanWarn}
+              <span class="pill blue">TE ${deck.total_te}%</span>
+              <span class="pill">RB ${deck.total_rb}%</span>
+              <span class="pill">Fan ${deck.total_fan}%</span>
+              <span class="pill green">SP +${deck.total_sp}</span>
+            </div>
+          </div>
+          ${covered}
+          <div class="deck-grid">${cardsHtml}</div>
+        </div>
+      `;
+    }
+
+    function renderResult(data) {
+      const meta = data.meta || {};
+      $("summaryBar").classList.remove("hidden");
+      $("summaryTitle").textContent = `Goal: ${(meta.goal || "").toUpperCase()} · Source: ${(meta.source || "").toUpperCase()}`;
+      $("summaryMeta").innerHTML = `
+        <span class="pill ${meta.from_mdb ? "green" : "amber"}">${meta.from_mdb ? "master.mdb" : "Fallback DB"}</span>
+        <span class="pill muted">${meta.elapsed_ms ?? 0} ms</span>
+      `;
+      $("cliCmd").textContent = meta.cli_command || "";
+
+      const root = $("resultsRoot");
+
+      if (data.kind === "tt_roster") {
+        const r = data.roster;
+        const catsHtml = (r.categories || []).map((cat) => {
+          const trioHtml = (cat.members || []).map((u) => {
+            const srcCls = u.spark_source.includes("OWN OK") ? "green" : "amber";
+            const deckHtml = u.deck
+              ? `<details><summary>Deck: ${esc(u.deck.template)} (TE:${u.deck.total_te}% SP:+${u.deck.total_sp})</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${
+                  u.deck.cards.map((c) => `<div><span class="type-badge t-${esc(c.type_label)}">${esc(c.type_label)}</span> ${c.is_borrow ? '<strong style="color:#d8b4fe;">[BORROW]</strong> ' : ""}${esc(c.name)}</div>`).join("")
+                }</div></details>`
+              : "";
+            return `
+              <div class="roster-uma ${u.is_ace ? "ace" : ""}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <span class="pill ${u.is_ace ? "amber" : "muted"}">${u.is_ace ? "★ ACE · " : ""}${esc(u.style.toUpperCase())}</span>
+                  <span class="score-badge">${u.score.toFixed(1)}</span>
+                </div>
+                <div style="font-weight:700;font-size:14.5px;">${esc(u.name)} <span style="color:var(--muted);font-weight:500;">(${u.rarity}★)</span></div>
+                <div class="detail-text">${esc(u.apts_str)}</div>
+                <div class="spark-row">
+                  <span class="pill pink">${esc(u.req_str)}</span>
+                  <span class="pill ${srcCls}">${esc(u.spark_source)}</span>
+                </div>
+                ${deckHtml}
+              </div>
+            `;
+          }).join("");
+          return `
+            <div class="roster-cat">
+              <div class="roster-cat-head">
+                <h3>${esc(cat.label)}</h3>
+                <span class="pill ${cat.distinct_styles === 3 ? "green" : "amber"}">${cat.distinct_styles}/3 Distinct Styles</span>
+              </div>
+              <div class="roster-trio">${trioHtml}</div>
+            </div>
+          `;
+        }).join("");
+
+        root.innerHTML = `
+          <div class="banner" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <strong style="font-size:16px;">Optimal 15-Uma Grand Masters TT6 Roster</strong>
+              <div class="detail-text">Max pink patch budget: ${r.max_sparks}★</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <span class="pill ${r.complete ? "green" : "amber"}">${r.complete ? "COMPLETE (15/15)" : `PARTIAL (${r.unique_charas}/15)`}</span>
+              <span class="score-badge">Total ${Number(r.total_score).toFixed(1)}</span>
+            </div>
+          </div>
+          ${catsHtml}
+          <details class="json-drawer"><summary>Inspect raw JSON payload</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details>
+        `;
+        return;
+      }
+
+      if (data.kind === "decks") {
+        root.innerHTML = (data.decks || []).map((d) => renderDeckPanel(d.deck, d.header)).join("")
+          + `<details class="json-drawer"><summary>Inspect raw JSON payload</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details>`;
+        return;
+      }
+
+      // Sections (Parent, CM, TT Single, Debuff, Fan)
+      const sections = data.sections || [];
+      if (!sections.length) {
+        root.innerHTML = '<div class="empty-state"><h2>No Matching Combinations</h2><p>Try widening your trainee filter, changing style, or enabling live borrows.</p></div>';
+        return;
+      }
+
+      const idx = Math.min(state.activeSectionIdx, sections.length - 1);
+      const sec = sections[idx];
+      const q = state.filterText.trim().toLowerCase();
+      const filteredRows = (sec.rows || []).filter((r) => {
+        if (!q) return true;
+        const hay = `${r.trainee} ${r.detail} ${r.p1.label} ${r.p2.label} ${r.blues} ${r.pinks} ${(r.matched_whites || []).join(" ")}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+      const tabsHtml = `
+        <div class="tabs">
+          ${sections.map((s, i) => `<button class="tab-btn ${i === idx ? "active" : ""}" data-sec="${i}" type="button">${esc(s.title)} (${s.rows.length})</button>`).join("")}
+          <input id="resultFilter" class="search-inline" type="text" placeholder="Filter results / skills..." value="${esc(state.filterText)}" />
+        </div>
+      `;
+
+      const isParent = meta.goal === "parent";
+      const rowsHtml = filteredRows.length
+        ? filteredRows.map((r, i) => {
+            const p1IsBorrow = r.p1.source === "borrow";
+            const p2IsBorrow = r.p2.source === "borrow";
+            const dilutionHtml = (r.dilution_warnings && r.dilution_warnings.length)
+              ? `<div class="spark-row"><span class="pill amber">⚠ Pink Dilution Risk on ${esc(r.trainee)}: ${esc(r.dilution_warnings.join(", "))}</span></div>`
+              : "";
+            const whiteLabel = meta.goal === "debuff" ? "Debuff Whites" : (isParent ? "Lineage CM Whites" : "Key Whites");
+            const whitesHtml = (r.matched_whites && r.matched_whites.length)
+              ? `<div class="spark-row"><span class="spark-label">${whiteLabel}</span>${r.matched_whites.map((w) => `<span class="pill green">${esc(w)}</span>`).join("")}</div>`
+              : "";
+
+            return `
+              <div class="combo-card ${i === 0 ? "top-pick" : ""}">
+                <div class="combo-head">
+                  <div class="combo-title">
+                    <span class="rank-badge">#${i + 1}</span>
+                    <span class="score-badge">${Number(r.score).toFixed(1)}</span>
+                    <span class="trainee-name">${esc(r.trainee)}</span>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <span class="pill muted">${esc(r.detail)}</span>
+                    <span class="pill">Whites: ${r.whites}</span>
+                    <span class="pill">Shared G1: ${r.shared_g1}</span>
+                  </div>
+                </div>
+                <div class="parents-grid">
+                  <div class="parent-box ${p1IsBorrow ? "borrow" : ""}">
+                    <div class="parent-lbl">${p1IsBorrow ? '<span class="pill purple">BORROW</span>' : '<span class="pill muted">P1</span>'} ${esc(r.p1.label)}</div>
+                    <div class="parent-meta">
+                      <span>Wins: ${r.p1.wins}</span>
+                      <span>Whites: ${r.p1.whites_total}</span>
+                      ${isParent ? `<span><strong style="color:#e2e8f0;">OWN:</strong> ${esc(r.p1_own)}</span>` : ""}
+                    </div>
+                  </div>
+                  <div class="parent-box ${p2IsBorrow ? "borrow" : ""}">
+                    <div class="parent-lbl">${p2IsBorrow ? '<span class="pill purple">BORROW</span>' : '<span class="pill muted">P2</span>'} ${esc(r.p2.label)}</div>
+                    <div class="parent-meta">
+                      <span>Wins: ${r.p2.wins}</span>
+                      <span>Whites: ${r.p2.whites_total}</span>
+                      ${isParent ? `<span><strong style="color:#e2e8f0;">OWN:</strong> ${esc(r.p2_own)}</span>` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div class="spark-row">
+                  <span class="spark-label">${isParent ? "Ace GP Blue (OWN)" : "Blue"}</span>
+                  ${renderSparkPills(r.blues, "blue")}
+                  <span class="spark-label" style="margin-left:8px;">${isParent ? "Ace GP Pink (OWN)" : "Pink"}</span>
+                  ${renderSparkPills(r.pinks, "pink")}
+                </div>
+                ${dilutionHtml}
+                ${whitesHtml}
+              </div>
+            `;
+          }).join("")
+        : '<div class="empty-state"><h2>No rows matched filter</h2><p>Clear the search box or try another tab.</p></div>';
+
+      const deckHtml = sec.deck ? renderDeckPanel(sec.deck, sec.deck_header) : "";
+      root.innerHTML = `
+        ${tabsHtml}
+        <div class="result-list">${rowsHtml}</div>
+        ${deckHtml}
+        <details class="json-drawer"><summary>Inspect raw JSON payload</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details>
+      `;
+
+      root.querySelectorAll(".tab-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.activeSectionIdx = Number(b.dataset.sec);
+          renderResult(state.lastResult);
+        });
+      });
+      const filt = $("resultFilter");
+      if (filt) {
+        filt.addEventListener("input", (e) => {
+          state.filterText = e.target.value;
+          const pos = e.target.selectionStart;
+          renderResult(state.lastResult);
+          const next = $("resultFilter");
+          if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+        });
+      }
+    }
+
+    // Shell-style CLI tokenizer & parameter importer
+    function tokenizeCliCommand(raw) {
+      // Collapse bash line continuations (\ + newline) and trim leading prompt ($ / >)
+      const cleaned = String(raw || "")
+        .replace(/\\\r?\n/g, " ")
+        .replace(/[\r\n]+/g, " ")
+        .trim()
+        .replace(/^[$>]\s+/, "");
+      const tokens = [];
+      let cur = "";
+      let quote = null;
+      let escaped = false;
+      for (let i = 0; i < cleaned.length; i++) {
+        const ch = cleaned[i];
+        if (escaped) {
+          cur += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\" && quote !== "'") {
+          escaped = true;
+          continue;
+        }
+        if (quote) {
+          if (ch === quote) {
+            quote = null;
+          } else {
+            cur += ch;
+          }
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          quote = ch;
+          continue;
+        }
+        if (/\s/.test(ch)) {
+          if (cur.length) {
+            tokens.push(cur);
+            cur = "";
+          }
+        } else {
+          cur += ch;
+        }
+      }
+      if (escaped) cur += "\\";
+      if (cur.length) tokens.push(cur);
+      return tokens;
+    }
+
+    function setSelectIfValid(el, val) {
+      const target = String(val || "").trim().toLowerCase();
+      for (const opt of el.options) {
+        if (opt.value.toLowerCase() === target) {
+          if (!opt.disabled) el.value = opt.value;
+          return { matched: true, disabled: opt.disabled, value: opt.value };
+        }
+      }
+      return { matched: false, disabled: false, value: el.value };
+    }
+
+    function resetFormDefaults() {
+      state.mode = "debuff"; // matches CLI default --goal debuff
+      $("traineeInput").value = "all";
+      $("targetAceInput").value = "";
+      $("coParentInput").value = "";
+      $("parentBlue").value = "auto";
+      $("parentPink").value = "auto";
+      $("cmPreset").value = "cm23";
+      $("cmStyle").value = "end";
+      $("debuffRole").value = "end-drop";
+      $("debuffFocus").value = "speed";
+      $("ttSlot").value = "all";
+      $("ttStyle").value = "auto";
+      $("tt564").checked = false;
+      $("ttRosterMaxSparks").value = "7";
+      $("ttRosterWithDecks").checked = false;
+      $("fanPriority").value = "balance";
+      $("minFanBonus").value = "120";
+      $("minSpeedCards").value = "1";
+      $("sourceSelect").value = state.runtime === "pyodide" ? "own" : "both";
+      $("topN").value = "6";
+      $("supportBorrow").value = "auto";
+      $("maxFollowers").value = "999";
+      $("useCurrentLevel").checked = false;
+      $("deckOnly").checked = false;
+      $("assumedStam").value = "9";
+    }
+
+    function parseCliToForm(rawCmd) {
+      const tokens = tokenizeCliCommand(rawCmd);
+      if (!tokens.length) {
+        throw new Error("Paste a CLI command or flags first.");
+      }
+
+      // Skip leading interpreter / script tokens until the first flag (starting with '-')
+      let i = 0;
+      while (i < tokens.length && !tokens[i].startsWith("-")) {
+        i++;
+      }
+      if (i >= tokens.length) {
+        throw new Error("No CLI flags found (expected flags like --goal parent --trainee 'mejiro ryan').");
+      }
+
+      const VALUE_FLAGS = new Set([
+        "--data-dir", "--master-mdb", "--goal", "--target-ace", "--co-parent",
+        "--parent-blue", "--parent-pink", "--debuff-role", "--debuff-focus",
+        "--cm-preset", "--cm-style", "--fan-priority", "--min-fan-bonus",
+        "--min-speed-cards", "--source", "--support-borrow", "--assumed-stam-stars",
+        "--tt-slot", "--tt-style", "--tt-roster-max-sparks", "--trainee",
+        "--max-followers", "--top",
+      ]);
+      const BOOL_FLAGS = new Set([
+        "--use-current-level", "--deck-only", "--tt-564", "--tt-roster",
+        "--tt-roster-with-decks", "--version", "--check-update", "--update",
+        "--no-update-check", "--force-update", "--debug-api",
+      ]);
+      const CLI_ONLY_FLAGS = new Set([
+        "--data-dir", "--master-mdb", "--no-update-check", "--debug-api",
+        "--version", "--check-update", "--update", "--force-update",
+      ]);
+
+      const parsed = {};
+      const ignored = [];
+      const unknown = [];
+
+      while (i < tokens.length) {
+        let tok = tokens[i++];
+        if (!tok.startsWith("-")) continue;
+
+        let flag = tok;
+        let eqVal = null;
+        const eqIdx = tok.indexOf("=");
+        if (eqIdx !== -1) {
+          flag = tok.slice(0, eqIdx);
+          eqVal = tok.slice(eqIdx + 1);
+        }
+
+        if (BOOL_FLAGS.has(flag)) {
+          parsed[flag] = eqVal === null ? true : !["0", "false", "no", "off"].includes(eqVal.toLowerCase());
+          if (CLI_ONLY_FLAGS.has(flag)) ignored.push(flag);
+        } else if (VALUE_FLAGS.has(flag)) {
+          let val = eqVal;
+          if (val === null) {
+            if (i >= tokens.length) {
+              throw new Error(`Flag ${flag} is missing its value.`);
+            }
+            val = tokens[i++];
+          }
+          parsed[flag] = val;
+          if (CLI_ONLY_FLAGS.has(flag)) ignored.push(flag);
+        } else {
+          unknown.push(flag);
+          // Consume a following non-flag argument if it looks like an unknown flag's value
+          if (eqVal === null && i < tokens.length && !tokens[i].startsWith("-")) {
+            i++;
+          }
+        }
+      }
+
+      resetFormDefaults();
+      const warnings = [];
+
+      // Mode / Goal
+      if (parsed["--tt-roster"]) {
+        state.mode = "tt_roster";
+      } else if (parsed["--goal"]) {
+        const g = String(parsed["--goal"]).toLowerCase();
+        if (["parent", "cm", "tt", "debuff", "fan"].includes(g)) {
+          state.mode = g;
+        } else {
+          warnings.push(`Unknown --goal '${parsed["--goal"]}'`);
+        }
+      }
+
+      // Text inputs
+      if (parsed["--trainee"] !== undefined) $("traineeInput").value = parsed["--trainee"];
+      if (parsed["--target-ace"] !== undefined) $("targetAceInput").value = parsed["--target-ace"];
+      if (parsed["--co-parent"] !== undefined) $("coParentInput").value = parsed["--co-parent"];
+
+      // Select inputs
+      const selectMappings = [
+        ["--parent-blue", "parentBlue"],
+        ["--parent-pink", "parentPink"],
+        ["--cm-preset", "cmPreset"],
+        ["--cm-style", "cmStyle"],
+        ["--debuff-role", "debuffRole"],
+        ["--debuff-focus", "debuffFocus"],
+        ["--tt-slot", "ttSlot"],
+        ["--tt-style", "ttStyle"],
+        ["--fan-priority", "fanPriority"],
+        ["--support-borrow", "supportBorrow"],
+      ];
+      for (const [flag, elId] of selectMappings) {
+        if (parsed[flag] !== undefined) {
+          const r = setSelectIfValid($(elId), parsed[flag]);
+          if (!r.matched) warnings.push(`Unrecognized value '${parsed[flag]}' for ${flag}`);
+        }
+      }
+
+      // Source (handle Pyodide borrow restriction gracefully)
+      if (parsed["--source"] !== undefined) {
+        const r = setSelectIfValid($("sourceSelect"), parsed["--source"]);
+        if (!r.matched) {
+          warnings.push(`Unrecognized value '${parsed["--source"]}' for --source`);
+        } else if (r.disabled) {
+          $("sourceSelect").value = "own";
+          warnings.push(`--source ${parsed["--source"]} requires local web_server.py (CORS); switched to Own Only in browser mode`);
+        }
+      }
+
+      // Numeric inputs
+      const numMappings = [
+        ["--top", "topN"],
+        ["--max-followers", "maxFollowers"],
+        ["--min-fan-bonus", "minFanBonus"],
+        ["--min-speed-cards", "minSpeedCards"],
+        ["--tt-roster-max-sparks", "ttRosterMaxSparks"],
+        ["--assumed-stam-stars", "assumedStam"],
+      ];
+      for (const [flag, elId] of numMappings) {
+        if (parsed[flag] !== undefined) {
+          const n = Number(parsed[flag]);
+          if (!Number.isNaN(n)) $(elId).value = String(n);
+          else warnings.push(`Non-numeric value '${parsed[flag]}' for ${flag}`);
+        }
+      }
+
+      // Checkboxes
+      if (parsed["--tt-564"]) $("tt564").checked = true;
+      if (parsed["--tt-roster-with-decks"]) $("ttRosterWithDecks").checked = true;
+      if (parsed["--use-current-level"]) $("useCurrentLevel").checked = true;
+      if (parsed["--deck-only"]) $("deckOnly").checked = true;
+
+      updateModeUI();
+
+      if (unknown.length) warnings.push(`Ignored unknown flag(s): ${unknown.join(", ")}`);
+      return { parsed, ignored, warnings };
+    }
+
+    async function handleImportCommand(autoRun) {
+      showError("");
+      const raw = $("cliImportInput").value;
+      try {
+        const { warnings } = parseCliToForm(raw);
+        if (warnings.length) {
+          showNotice(`<strong>Command imported:</strong> ${warnings.map(esc).join(" · ")}`, true);
+        } else {
+          showNotice("<strong>Command imported</strong> — UI parameters updated.", false);
+        }
+        if (autoRun) {
+          if ($("runBtn").disabled) {
+            showNotice("<strong>Command imported!</strong> Load your <code>umadump</code> files on the left, then click <strong>Run Optimizer</strong>.", true);
+            return;
+          }
+          await runOptimizer();
+        }
+      } catch (err) {
+        showError(err.message || String(err));
+      }
+    }
+
+    // Event bindings
+    $("modeGrid").addEventListener("click", (e) => {
+      const btn = e.target.closest(".mode-btn");
+      if (!btn) return;
+      state.mode = btn.dataset.mode;
+      updateModeUI();
+    });
+    $("deckOnly").addEventListener("change", updateModeUI);
+    $("sourceSelect").addEventListener("change", updateModeUI);
+    $("runBtn").addEventListener("click", runOptimizer);
+    $("importFillBtn").addEventListener("click", () => handleImportCommand(false));
+    $("importRunBtn").addEventListener("click", () => handleImportCommand(true));
+    $("cliImportInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleImportCommand(true);
+      }
+    });
+
+    $("copyCliBtn").addEventListener("click", async () => {
+      const txt = $("cliCmd").textContent;
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        $("copyCliBtn").textContent = "Copied!";
+        setTimeout(() => { $("copyCliBtn").textContent = "Copy CLI"; }, 1400);
+      } catch (_) {}
+    });
+
+    $("reloadBtn").addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/account", { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "Reload failed");
+        populateAccount(data);
+        showError("");
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    // Drag & drop + file inputs for Pyodide static mode
+    const dz = $("dropzone");
+    ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("drag"); }));
+    ["dragleave", "drop"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("drag"); }));
+    dz.addEventListener("drop", (e) => handleDroppedFiles(e.dataTransfer.files));
+    $("folderInput").addEventListener("change", (e) => handleDroppedFiles(e.target.files));
+    $("filesInput").addEventListener("change", (e) => handleDroppedFiles(e.target.files));
+
+    updateModeUI();
+    initRuntime();
+  </script>
+</body>
+</html>

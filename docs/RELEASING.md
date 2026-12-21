@@ -18,6 +18,7 @@ python uma_legacy_optimizer.py --check-update
 python uma_legacy_optimizer.py --data-dir "$DATA_DIR" --goal tt --tt-roster --tt-roster-with-decks --no-update-check
 python uma_legacy_optimizer.py --data-dir "$DATA_DIR" --goal tt --tt-slot sprint --source own --no-update-check
 python uma_legacy_optimizer.py --data-dir "$DATA_DIR" --goal cm --deck-only --no-update-check
+python uma_legacy_optimizer.py --data-dir "$DATA_DIR" --goal parent --cm-preset cm23 --cm-style end --trainee "mejiro ryan" --target-ace "mr. c.b." --source own --no-update-check
 python uma_legacy_optimizer.py --data-dir "$DATA_DIR" --goal debuff --deck-only --no-update-check
 ```
 

@@ -96,6 +96,40 @@ Skill Pt Bonus, Race Bonus, stat value, and scenario/mode synergy. The deck is
 a recommendation based on owned cards and the optional support borrow, not a
 simulation of training outcomes.
 
+## CM Parent Farming (`--goal parent`)
+
+`--goal parent` optimizes parent selection and a white-spark hint-farming deck
+when training a **Parent Uma** (`--trainee`, for example Mejiro Ryan) intended
+to feed a future **Target Ace** (`--target-ace`, for example Mr. C.B.) under a
+`CM_PRESETS` track (`--cm-preset`, `--cm-style`).
+
+### Parent-pair scoring (`score_parent_combo`)
+
+Because great-grandparent blues and pinks do not pass down to the eventual Ace,
+`load_own_veterans()` separates each veteran's own `factor_info_array` sparks
+(`own_blues`, `own_pinks`, `own_green`, `own_white_groups`) from 3-generation
+totals.
+
+| Term | Behavior |
+| :--- | :--- |
+| Hard exclusions | Rejects any parent matching `--trainee`, `--target-ace`, or `--co-parent` by base character ID. Also rejects pairs if the trainee cannot reach A in the target pink aptitude. |
+| Ace GP sparks (`OWN` only) | Scores only `p1`/`p2` own blues and pinks: target blue `×11.0` (`+8` at 3★), other blues `×1.55 × preset weight` (`+4` at 3★), with `-10` penalty for a 1★ own blue; target pink `×8.5` (`+4` at 3★), surface pink `×4.5`, preset distance pink `×5.0`. Great-grandparent blues/pinks are ignored. |
+| Lineage white overlap | Scores full-lineage CM white sparks (`0.75 × weight × min(stars, 8)`), plus an extra `0.75 × weight` overlap bonus when both `p1` and `p2` carry the same target white, plus `0.35` per total lineage white. |
+| Dual affinity | Combines trainee affinity (`×0.35`), future Ace affinity (`×0.45`, weighting Ace–trainee, Ace–GPs, trainee–GPs, and optional co-parent), and shared G1 saddles (`×0.85`). |
+| Aptitude dilution guard | Checks whether lineage pinks push any non-target B/C aptitude on `--trainee` up to A (which dilutes the pink-spark roll pool). Applies a `-14` penalty per diluted aptitude and prints a warning. |
+
+For live `uma.moe` borrows where the API only exposes 3-generation totals,
+`_infer_borrow_own_sparks()` estimates the rental's main blue/pink and tags the
+output with `~est` as a reminder to verify in-game.
+
+### Parent white-farming support deck
+
+The `--goal parent` deck recommender ranks 6-card decks by unique coverage of
+the preset's skill `white_weights` (`2.8 × weight` for first source, `+0.45 × weight`
+for a second source), Hint Level (`×2.4`) and Hint Frequency (`×0.09`), plus
+Progenitors (`+32`), Mejiro Ramonu (`+20`), and balanced Speed/Wit counts
+(`1–2` each) so the trainee can still clear SS rank and win G1s cleanly.
+
 ## GM Debuffer (`--goal debuff`)
 
 The debuffer scorer prioritizes Wit and Stamina blues while discouraging

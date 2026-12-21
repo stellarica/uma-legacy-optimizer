@@ -2,7 +2,7 @@
 
 A single-file Python CLI tool for **Umamusume: Pretty Derby** that recommends legacy (parent) pairings, support decks, and 15-Uma Team Trials rosters from your `umadump` JSON exports and local `master.mdb` game database.
 
-Supports **Grand Masters Team Trials (TT6)**, **Champions Meeting Aces**, **Grand Masters Debuffers**, and **Trackblazer (MANT) Fan Farming**.
+Supports **Grand Masters Team Trials (TT6)**, **Champions Meeting Aces**, **CM Parent Farming**, **Grand Masters Debuffers**, and **Trackblazer (MANT) Fan Farming**.
 
 ## Features
 
@@ -11,7 +11,7 @@ Supports **Grand Masters Team Trials (TT6)**, **Champions Meeting Aces**, **Gran
 - **Grand Masters TT6 strategy and 15-Uma roster solver (`--tt-roster`):**
   - Builds a roster across five categories with three distinct running styles per category, avoiding duplicate base characters.
   - Marks each category's top-scoring **Ace**, checks whether owned veterans cover required pink sparks (`OWN OK` or `NEEDS BORROW`), and can include recommended GM TT6 support decks.
-- **Grand Masters CM Ace and Debuffer modes:** Supports Champions Meeting presets (`cm23`, `cm24`) and debuffer roles (`front-drop`, `end-drop`, `standard`), including R-card hint decks and Summer Gold Ship (*564 Escapades*) logic.
+- **Grand Masters CM Ace, Parent Farming, and Debuffer modes:** Supports Champions Meeting presets (`cm23`, `cm24`), dedicated parent-farming runs (`--goal parent`, scoring only future grandparent `OWN` blues/pinks, lineage white overlap, dual affinity, pink-dilution guards, and white-spark hint decks), and debuffer roles (`front-drop`, `end-drop`, `standard`) including R-card hint decks and Summer Gold Ship (*564 Escapades*) logic.
 - **Live `uma.moe` borrow search:** Optionally searches `uma.moe` for friend inheritance rentals with `--source borrow` or `--source both`.
 - **Built-in GitHub self-updater:** Checks GitHub Releases (cached for 24 hours) and can perform syntax-checked, optionally SHA-256-verified atomic updates with `--update`.
 
@@ -72,6 +72,13 @@ python uma_legacy_optimizer.py --data-dir ./dump_out --goal tt --tt-slot long --
 python uma_legacy_optimizer.py --data-dir ./dump_out --goal cm --cm-preset cm23 --cm-style end --trainee "mr. c.b." --source borrow --top 10
 ```
 
+### CM Parent Farming (targeting a specific Ace)
+
+```bash
+# Build a Mejiro Ryan parent for a CM23 Mr. C.B. Ace (excluding Mejiro Dober as co-parent)
+python uma_legacy_optimizer.py --data-dir ./dump_out --goal parent --cm-preset cm23 --cm-style end --trainee "mejiro ryan" --target-ace "mr. c.b." --co-parent "mejiro dober" --parent-blue pow --parent-pink med --source both --top 8
+```
+
 ### Grand Masters Debuffer
 
 ```bash
@@ -96,7 +103,7 @@ python uma_legacy_optimizer.py --data-dir ./dump_out --goal fan --fan-priority b
 | :--- | :--- | :--- |
 | `--data-dir PATH` | `.` | Directory containing `card_data.json`, `trained_chara_data.json`, and `support_card_data.json`. |
 | `--master-mdb PATH` | auto | Explicit path to `master.mdb`; auto-detected if omitted. |
-| `--goal {fan,tt,cm,debuff}` | `debuff` | Optimization mode: `tt` (GM TT6), `cm` (GM CM Ace), `debuff` (GM Debuffer), or `fan` (MANT Fan Farming). |
+| `--goal {fan,tt,cm,debuff,parent}` | `debuff` | Optimization mode: `tt` (GM TT6), `cm` (GM CM Ace), `parent` (CM Parent Farming), `debuff` (GM Debuffer), or `fan` (MANT Fan Farming). |
 | `--trainee NAME_OR_ID` | `all` | Filter to an owned trainee by name substring or `card_id`. |
 | `--source {own,borrow,both}` | `both` | Legacy search mode: two owned veterans, one owned plus one `uma.moe` borrow, or both. |
 | `--support-borrow {auto,none}` | `auto` | `auto` allows one borrowed support; `none` uses owned supports only. |
@@ -123,7 +130,11 @@ python uma_legacy_optimizer.py --data-dir ./dump_out --goal fan --fan-priority b
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--cm-preset {cm23,cm24}` | `cm23` | CM track preset (`cm23` = Nakayama 2000m Medium; `cm24` = 3200m Long). |
-| `--cm-style {front,pace,late,end}` | `end` | Target running style for `--goal cm`. |
+| `--cm-style {front,pace,late,end}` | `end` | Target running style for `--goal cm` and `--goal parent`. |
+| `--target-ace NAME_OR_ID` | *(none)* | Target Ace Uma who will inherit from `--trainee` in `--goal parent` (for example, `"mr. c.b."`). |
+| `--co-parent NAME_OR_ID` | *(none)* | Optional planned co-parent alongside `--trainee` in `--goal parent` (for example, `"mejiro dober"`), excluded from parents. |
+| `--parent-blue {auto,spd,sta,pow,gut,wit}` | `auto` | Target `OWN` blue spark on `p1`/`p2` in `--goal parent`; `auto` uses the top blue weight from `--cm-preset`. |
+| `--parent-pink {auto,turf,dirt,sprint,mile,med,long}` | `auto` | Target `OWN` pink spark on `p1`/`p2` in `--goal parent`; `auto` uses `dist_pink` from `--cm-preset`. |
 | `--debuff-role {front-drop,end-drop,standard}` | `end-drop` | Debuffer positioning strategy, including style-pink guards and *Intense Gaze* weighting. |
 | `--debuff-focus {speed,stamina,both}` | `speed` | Debuff priority: `speed` (*Dominator* and *Hesitants*), `stamina` (*Murmur*, *Flustered*, and *Subdued*), or `both`. |
 | `--fan-priority {fan,race,balance}` | `balance` | Deck-scoring objective for `--goal fan`. |

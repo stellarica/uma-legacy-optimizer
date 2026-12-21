@@ -56,7 +56,7 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # Version & GitHub Self-Updater Configuration
 # ---------------------------------------------------------------------------
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 GITHUB_REPO = "stellarica/uma-legacy-optimizer"
 SCRIPT_ASSET_NAME = "uma_legacy_optimizer.py"
 UPDATE_CHECK_TTL_SECONDS = 24 * 60 * 60
@@ -83,6 +83,9 @@ TRAIN_TYPE_NAMES = {0: "Spd", 1: "Stam", 2: "Pow", 3: "Guts", 4: "Wit", 5: "Pal"
 COMMAND_TO_TRAIN_TYPE = {101: 0, 105: 1, 102: 2, 103: 3, 106: 4, 0: 5}
 STYLE_PINK_MAP = {"front": 21, "pace": 22, "late": 23, "end": 24}
 STYLE_APT_IDX = {"front": 6, "pace": 7, "late": 8, "end": 9}
+PARENT_BLUE_MAP = {"spd": 1, "sta": 2, "pow": 3, "gut": 4, "wit": 5}
+PARENT_PINK_MAP = {"turf": 11, "dirt": 12, "sprint": 31, "mile": 32, "med": 33, "long": 34}
+PINK_TO_APT_IDX = {11: 0, 12: 1, 31: 2, 32: 3, 33: 4, 34: 5, 21: 6, 22: 7, 23: 8, 24: 9}
 
 TT_SLOTS = {
     "sprint": ("Turf + Sprint", 11, 0, 31, 2),
@@ -781,6 +784,7 @@ class GameCatalog:
         trainee_chara: int,
         tt_slot: str = "mile",
         tt_style: str = "auto",
+        cm_preset: str = "cm23",
     ) -> list[dict[str, Any]]:
         if goal == "debuff":
             seen: dict[int, dict[str, Any]] = {}
@@ -810,6 +814,29 @@ class GameCatalog:
                     if m["rarity"] == 3 and m["chara"] != trainee_chara
                 ]
                 for c in sorted(all_ssrs, key=lambda x: (x["gm"], x["te"]), reverse=True)[:10]:
+                    seen.setdefault(c["id"], c)
+            return list(seen.values())
+
+        if goal == "parent":
+            seen = {}
+            ww = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])["white_weights"]
+            for sid in FALLBACK_BORROWS_GM:
+                meta = FALLBACK_SUPPORT_DB.get(sid)
+                ch = self.support_meta[sid]["chara"] if sid in self.support_meta else (meta["chara"] if meta else -1)
+                if ch != trainee_chara:
+                    seen[sid] = self.evaluate_support_card(sid, lb=4, level=50, max_level=50, is_borrow=True)
+            if self.from_mdb:
+                all_ssrs = [
+                    self.evaluate_support_card(sid, lb=4, level=50, max_level=50, is_borrow=True)
+                    for sid, m in self.support_meta.items()
+                    if m["rarity"] == 3 and m["chara"] != trainee_chara
+                ]
+
+                def _parent_ssr_key(c: dict[str, Any]) -> float:
+                    h_sc = sum(ww.get(g, 0.0) for g in c.get("hints", set()) if g < 30000)
+                    return h_sc * 2.4 + c.get("hint_lv", 0) * 3.0 + c.get("hint_freq", 0) * 0.12 + c["gm"] * 0.35 + c.get("te", 0) * 0.5
+
+                for c in sorted(all_ssrs, key=_parent_ssr_key, reverse=True)[:12]:
                     seen.setdefault(c["id"], c)
             return list(seen.values())
 
@@ -891,19 +918,31 @@ def load_own_veterans(path: Path, catalog: GameCatalog) -> tuple[list[dict[str, 
         blues: dict[int, int] = defaultdict(int)
         pinks: dict[int, int] = defaultdict(int)
         white_groups: dict[int, int] = defaultdict(int)
+        own_blues: dict[int, int] = defaultdict(int)
+        own_pinks: dict[int, int] = defaultdict(int)
+        own_green: dict[int, int] = defaultdict(int)
+        own_white_groups: dict[int, int] = defaultdict(int)
         whites_main = 0
         whites_total = 0
 
         for fobj in v.get("factor_info_array", []):
             fid = int(fobj["factor_id"])
             if 100 <= fid < 1000:
-                blues[fid // 100] += fid % 100
+                b_type, b_st = fid // 100, fid % 100
+                blues[b_type] += b_st
+                own_blues[b_type] += b_st
             elif 1000 <= fid < 10000:
-                pinks[fid // 100] += fid % 100
-            elif fid < 10000000:
+                p_type, p_st = fid // 100, fid % 100
+                pinks[p_type] += p_st
+                own_pinks[p_type] += p_st
+            elif fid >= 10000000:
+                own_green[fid // 100] += fid % 100
+            else:
+                w_grp, w_st = fid // 100, fid % 100
                 whites_main += 1
                 whites_total += 1
-                white_groups[fid // 100] += fid % 100
+                white_groups[w_grp] += w_st
+                own_white_groups[w_grp] += w_st
 
         gp_charas: set[int] = set()
         for sc in v.get("succession_chara_array", []):
@@ -931,6 +970,10 @@ def load_own_veterans(path: Path, catalog: GameCatalog) -> tuple[list[dict[str, 
             "blues": dict(blues),
             "pinks": dict(pinks),
             "white_groups": dict(white_groups),
+            "own_blues": dict(own_blues),
+            "own_pinks": dict(own_pinks),
+            "own_green": dict(own_green),
+            "own_white_groups": dict(own_white_groups),
             "whites_main": whites_main,
             "whites_total": whites_total,
             "wins": int(v.get("wins", 0)),
@@ -989,7 +1032,7 @@ def recommend_support_deck(
         eff_tt_style = catalog.uma_db[trainee_cid][3]
 
     borrow_pool = (
-        catalog.get_borrow_support_pool(goal, t_chara, tt_slot=tt_slot, tt_style=eff_tt_style)
+        catalog.get_borrow_support_pool(goal, t_chara, tt_slot=tt_slot, tt_style=eff_tt_style, cm_preset=cm_preset)
         if allow_borrow
         else []
     )
@@ -1101,6 +1144,120 @@ def recommend_support_deck(
                 eval_deb(list(comb))
 
         return best_deb
+
+    if goal == "parent":
+        # Parent White-Spark Hint-Farming Deck Recommender:
+        # Maximizes unique coverage of target CM white_weights + Hint Lv/Freq + enough Spd/Wit/TE to hit SS & win G1s
+        ww = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])["white_weights"]
+        target_white_keys = {g for g in ww if g < 30000}
+
+        def card_parent_value(c: dict[str, Any]) -> float:
+            h_sc = sum(ww.get(g, 0.0) for g in c.get("hints", set()) if g in target_white_keys)
+            prog_b = 34.0 if c["id"] == 30137 else 0.0
+            ramonu_b = 24.0 if c["id"] == 30134 else 0.0
+            hf_b = c.get("hint_freq", 0) * 0.14 + c.get("hint_lv", 0) * 2.8
+            stat_b = c["gm"] * 0.35 + c.get("te", 0) * 0.55 + c["sp"] * 4.5 + c["rb"] * 0.35
+            return h_sc * 2.2 + prog_b + ramonu_b + hf_b + stat_b
+
+        by_ch: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for c in eligible_owned:
+            by_ch[c["chara"]].append(c)
+
+        cand_owned = []
+        for lst in by_ch.values():
+            lst.sort(key=lambda c: (card_parent_value(c), c["gm"], c["lb"]), reverse=True)
+            cand_owned.append(lst[0])
+
+        top_hint = sorted(cand_owned, key=card_parent_value, reverse=True)[:10]
+        top_spd = sorted([c for c in cand_owned if c["type"] == 0], key=lambda c: (c["gm"], card_parent_value(c)), reverse=True)[:3]
+        top_wit = sorted([c for c in cand_owned if c["type"] == 4], key=lambda c: (c["gm"], card_parent_value(c)), reverse=True)[:3]
+        top_grp = [c for c in cand_owned if c["id"] == 30137]
+        pool_map = {c["id"]: c for c in top_hint + top_spd + top_wit + top_grp}
+        cand_pool = sorted(pool_map.values(), key=card_parent_value, reverse=True)[:14]
+
+        def score_parent_deck(cards6: list[dict[str, Any]]) -> dict[str, Any]:
+            covered: dict[int, int] = defaultdict(int)
+            for c in cards6:
+                for g in c.get("hints", set()):
+                    if g in target_white_keys:
+                        covered[g] += 1
+
+            cov_score = 0.0
+            for g, cnt in covered.items():
+                w = ww[g]
+                cov_score += w * 2.8 + (w * 0.45 if cnt >= 2 else 0.0)
+
+            ids = {c["id"] for c in cards6}
+            spd_cnt = sum(1 for c in cards6 if c["type"] == 0)
+            wit_cnt = sum(1 for c in cards6 if c["type"] == 4)
+            grp_cnt = sum(1 for c in cards6 if c["type"] in (5, 6))
+
+            bal_bonus = 0.0
+            if 30137 in ids:
+                bal_bonus += 32.0
+            if 30134 in ids:
+                bal_bonus += 20.0
+            bal_bonus += 16.0 if 1 <= spd_cnt <= 2 else (6.0 if spd_cnt == 3 else -22.0)
+            bal_bonus += 14.0 if 1 <= wit_cnt <= 2 else (6.0 if wit_cnt == 3 else -16.0)
+            if grp_cnt > 1:
+                bal_bonus -= 40.0
+
+            hf_score = sum(c.get("hint_freq", 0) * 0.09 + c.get("hint_lv", 0) * 2.4 for c in cards6)
+            gm_score = sum(c["gm"] * 0.30 + c.get("te", 0) * 0.50 + c["rb"] * 0.40 + c["sp"] * 4.0 for c in cards6)
+
+            total = cov_score + bal_bonus + hf_score + gm_score
+            cov_names = [catalog.factor_names.get(g, str(g)) for g in sorted(covered.keys(), key=lambda x: -ww[x])]
+            type_counts: dict[int, int] = defaultdict(int)
+            for c in cards6:
+                type_counts[c["type"]] += 1
+            tpl_str = " / ".join(f"{cnt} {TRAIN_TYPE_NAMES[t]}" for t, cnt in sorted(type_counts.items()))
+
+            ordered = sorted(cards6, key=lambda c: (c["id"] != 30137, -len(c.get("hints", set()) & target_white_keys), -c.get("hint_lv", 0), c["is_borrow"]))
+            annotated = []
+            for c in ordered:
+                c_copy = dict(c)
+                rel_h = [catalog.factor_names.get(g, str(g)) for g in sorted(c.get("hints", set()) & target_white_keys, key=lambda x: -ww[x])]
+                if rel_h:
+                    c_copy["note"] = f"Hints({c.get('hint_lv', 0)}Lv/{c.get('hint_freq', 0)}%): " + ", ".join(rel_h[:6])
+                annotated.append(c_copy)
+
+            return {
+                "score": round(total, 1),
+                "meets_min_fan": True,
+                "min_fan_bonus": 0,
+                "template": f"Parent White-Farmer [{cm_preset.upper()}] ({tpl_str})",
+                "cards": annotated,
+                "total_rb": sum(c["rb"] for c in cards6),
+                "total_fan": sum(c["fan"] for c in cards6),
+                "total_sp": sum(c["sp"] for c in cards6),
+                "total_te": sum(c.get("te", 0) for c in cards6),
+                "covered_whites": cov_names,
+            }
+
+        best_par: dict[str, Any] | None = None
+
+        def eval_par(deck: list[dict[str, Any]]):
+            nonlocal best_par
+            if len({c["chara"] for c in deck}) < 6:
+                return
+            if sum(1 for c in deck if c["type"] in (5, 6)) > 1:
+                return
+            obj = score_parent_deck(deck)
+            if best_par is None or obj["score"] > best_par["score"]:
+                best_par = obj
+
+        if allow_borrow and borrow_pool:
+            for bcard in borrow_pool[:12]:
+                rem = [c for c in cand_pool if c["chara"] != bcard["chara"]][:12]
+                for comb in itertools.combinations(rem, 5):
+                    eval_par([bcard, *comb])
+            for comb in itertools.combinations(cand_pool[:13], 6):
+                eval_par(list(comb))
+        else:
+            for comb in itertools.combinations(cand_pool[:13], 6):
+                eval_par(list(comb))
+
+        return best_par
 
     if goal == "fan":
         by_fan = sorted(eligible_owned, key=lambda c: (c["fan"], c["rb"], c["stat"]), reverse=True)[:10]
@@ -1451,6 +1608,8 @@ def print_support_deck(deck: dict[str, Any] | None, header: str):
     print(f"    Totals   : Total TE = {deck.get('total_te', 0)}% | Race Bonus = {deck['total_rb']}% | Fan Bonus = {deck['total_fan']}% | Skill Pt Bonus = +{deck['total_sp']}")
     if deck.get("covered_debuffs"):
         print(f"    Debuffs  : {', '.join(deck['covered_debuffs'])}")
+    if deck.get("covered_whites"):
+        print(f"    CM Hints : {', '.join(deck['covered_whites'])}")
     for c in deck["cards"]:
         t_lbl = TRAIN_TYPE_NAMES.get(c["type"], "?")
         tag = "FRIEND" if c["is_borrow"] else f"OWN LB{c['lb']}"
@@ -1530,6 +1689,29 @@ def _decode_umamoe_sparks_adaptive(raw_list: list[Any]) -> dict[int, int]:
     return dict(out)
 
 
+def _infer_borrow_own_sparks(
+    inh: dict[str, Any],
+    total_map: dict[int, int],
+    explicit_keys: tuple[str, ...],
+) -> tuple[dict[int, int], bool]:
+    for k in explicit_keys:
+        val = inh.get(k)
+        if val:
+            raw_list = val if isinstance(val, list) else [val]
+            decoded = _decode_umamoe_sparks_adaptive(raw_list)
+            if decoded:
+                return decoded, False
+    if len(total_map) == 1:
+        k, v = next(iter(total_map.items()))
+        if v >= 7:
+            return {k: min(3, max(1, v - 6))}, True
+        return {k: min(3, v)}, True
+    if total_map:
+        top_k, top_v = max(total_map.items(), key=lambda kv: kv[1])
+        return {top_k: min(3, max(1, round(top_v / 3.0)))}, True
+    return {}, True
+
+
 def fetch_umamoe_borrows(
     catalog: GameCatalog,
     trainee_cid: int,
@@ -1540,6 +1722,10 @@ def fetch_umamoe_borrows(
     debuff_role: str = "end-drop",
     debuff_focus: str = "speed",
     tt_564: bool = False,
+    target_ace_cid: int | None = None,
+    co_parent_cid: int | None = None,
+    parent_blue: str = "auto",
+    parent_pink: str = "auto",
     data_dir: Path = Path("."),
     max_followers: int = 999,
     limit: int = 60,
@@ -1607,6 +1793,11 @@ def fetch_umamoe_borrows(
                 _to_chara_id(int(inh.get("parent_right_id") or 0)),
             } - {0}
             mname = catalog.uma_db[mcid][0] if mcid in catalog.uma_db else f"Uma #{raw_mp}"
+            tot_b = _decode_umamoe_sparks_adaptive(inh.get("blue_sparks", []))
+            tot_p = _decode_umamoe_sparks_adaptive(inh.get("pink_sparks", []))
+            tot_w = _decode_umamoe_sparks_adaptive(inh.get("white_sparks", []))
+            own_b, est_b = _infer_borrow_own_sparks(inh, tot_b, ("main_blue_factors", "main_blue_sparks", "blue_factor", "main_blue_spark"))
+            own_p, est_p = _infer_borrow_own_sparks(inh, tot_p, ("main_pink_factors", "main_pink_sparks", "pink_factor", "main_pink_spark"))
             borrows[acc] = {
                 "source": "borrow",
                 "id": acc,
@@ -1614,9 +1805,14 @@ def fetch_umamoe_borrows(
                 "card_id": mcid,
                 "chara_id": mchara,
                 "gp_charas": gp,
-                "blues": _decode_umamoe_sparks_adaptive(inh.get("blue_sparks", [])),
-                "pinks": _decode_umamoe_sparks_adaptive(inh.get("pink_sparks", [])),
-                "white_groups": _decode_umamoe_sparks_adaptive(inh.get("white_sparks", [])),
+                "blues": tot_b,
+                "pinks": tot_p,
+                "white_groups": tot_w,
+                "own_blues": own_b,
+                "own_pinks": own_p,
+                "own_green": {},
+                "own_white_groups": {},
+                "own_sparks_estimated": est_b or est_p,
                 "whites_main": int(inh.get("main_white_count") or 0),
                 "whites_total": int(inh.get("white_count") or 0),
                 "wins": int(inh.get("win_count") or 0),
@@ -1698,6 +1894,91 @@ def fetch_umamoe_borrows(
         if debug_api:
             print(f"  [DEBUG uma.moe] Total unique debuff borrow records fetched for {catalog.uma_db[trainee_cid][0]}: {len(borrows)}")
         return list(borrows.values())
+
+    if goal == "parent":
+        excluded_charas = {trainee_chara}
+        ace_chara = _to_chara_id(target_ace_cid) if target_ace_cid else 0
+        co_chara = _to_chara_id(co_parent_cid) if co_parent_cid else 0
+        if ace_chara:
+            excluded_charas.add(ace_chara)
+        if co_chara:
+            excluded_charas.add(co_chara)
+
+        preset = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])
+        ww = preset["white_weights"]
+        opt_white_ids = [str(g) for g in sorted((g for g in ww if g < 30000), key=lambda x: -ww[x])[:6]]
+
+        cand_pids: list[int] = []
+        seen_ch: set[int] = set()
+        if catalog.from_mdb and catalog.uma_db:
+            scored_cids = []
+            for cid in catalog.uma_db:
+                ch = cid // 100
+                if ch in excluded_charas or ch in seen_ch:
+                    continue
+                seen_ch.add(ch)
+                dual_aff = catalog.base_affinity(trainee_chara, ch) + (catalog.base_affinity(ace_chara, ch) if ace_chara else 0)
+                scored_cids.append((dual_aff, cid))
+            scored_cids.sort(reverse=True)
+            cand_pids = [cid for _, cid in scored_cids[:8]]
+        if not cand_pids:
+            fallback_pool = list(preset["borrow_parents"].get(cm_style, preset["borrow_parents"]["end"])) + BORROW_PARENTS_TT
+            for pid in fallback_pool:
+                ch = _to_chara_id(pid)
+                if ch not in excluded_charas and ch not in seen_ch:
+                    seen_ch.add(ch)
+                    cand_pids.append(pid)
+            cand_pids = cand_pids[:8]
+
+        excl_params = [fmt_id(cid) for cid in (trainee_cid, target_ace_cid, co_parent_cid) if cid]
+
+        for sort_col in ("affinity_score", "white_count"):
+            q_params: dict[str, Any] = {
+                "search_type": "inheritance",
+                "page": 0,
+                "limit": limit,
+                "max_follower_num": max_followers,
+                "exclude_main_parent_id": excl_params,
+                "exclude_parent_id": fmt_id(trainee_cid),
+                "player_chara_id": fmt_id(trainee_cid),
+                "blue_sparks_9star": "true",
+                "min_white_count": 16,
+                "optional_white_sparks": opt_white_ids,
+                "sort_by": sort_col,
+                "sort_order": "desc",
+            }
+            ingest(api_get(q_params, f"parent-broad-{sort_col}"), 0)
+
+        for pid in cand_pids:
+            params_p: dict[str, Any] = {
+                "search_type": "inheritance",
+                "page": 0,
+                "limit": min(limit, 40),
+                "max_follower_num": max_followers,
+                "main_parent_id": fmt_id(pid),
+                "exclude_parent_id": fmt_id(trainee_cid),
+                "player_chara_id": fmt_id(trainee_cid),
+                "blue_sparks_9star": "true",
+                "min_white_count": 14,
+                "sort_by": "white_count",
+                "sort_order": "desc",
+            }
+            items = api_get(params_p, f"parent-gp={fmt_id(pid)}")
+            if not items:
+                items = api_get({
+                    "search_type": "inheritance",
+                    "page": 0,
+                    "limit": min(limit, 40),
+                    "max_follower_num": max_followers,
+                    "main_parent_id": fmt_id(pid),
+                    "blue_sparks_9star": "true",
+                }, f"parent-gp={fmt_id(pid)}-relaxed")
+            ingest(items, pid)
+
+        filtered = [b for b in borrows.values() if b["chara_id"] not in excluded_charas]
+        if debug_api:
+            print(f"  [DEBUG uma.moe] Total unique parent-mode borrows for {catalog.uma_db[trainee_cid][0]}: {len(filtered)}")
+        return filtered
 
     # Standard parent-based search for fan / cm / tt
     if goal == "fan":
@@ -1985,6 +2266,161 @@ def score_cm_combo(catalog: GameCatalog, trainee_cid: int, cm_preset: str, cm_st
         "whites": p1["whites_total"] + p2["whites_total"],
         "shared_g1": shared_g1,
         "matched_whites": matched_names[:8],
+    }
+
+
+def score_parent_combo(
+    catalog: GameCatalog,
+    trainee_cid: int,
+    cm_preset: str,
+    cm_style: str,
+    p1: dict,
+    p2: dict,
+    target_ace_cid: int | None = None,
+    co_parent_cid: int | None = None,
+    parent_blue: str = "auto",
+    parent_pink: str = "auto",
+) -> dict | None:
+    """Score (p1, p2) as parents for farming a Parent Uma (`trainee_cid`) meant to feed `target_ace_cid`."""
+    if not valid_trio(trainee_cid, p1, p2):
+        return None
+
+    trainee_ch = trainee_cid // 100
+    ace_ch = (target_ace_cid // 100) if target_ace_cid else 0
+    co_ch = (co_parent_cid // 100) if co_parent_cid else 0
+
+    for forbidden in (ace_ch, co_ch):
+        if forbidden and (p1["chara_id"] == forbidden or p2["chara_id"] == forbidden):
+            return None
+
+    preset = CM_PRESETS[cm_preset]
+    name, apts, _, _ = catalog.uma_db[trainee_cid]
+    bw = preset["blue_weights"]
+    surf_pink = preset["surface_pink"]
+    dist_pink = preset["dist_pink"]
+    style_pink = STYLE_PINK_MAP[cm_style]
+
+    target_blue_id = (
+        PARENT_BLUE_MAP[parent_blue]
+        if parent_blue != "auto"
+        else max(bw.items(), key=lambda kv: kv[1])[0]
+    )
+    target_pink_id = (
+        PARENT_PINK_MAP[parent_pink]
+        if parent_pink != "auto"
+        else dist_pink
+    )
+
+    _, lineage_pinks = combine_sparks(p1, p2)
+    target_apt_idx = PINK_TO_APT_IDX[target_pink_id]
+    if apts[target_apt_idx] < 7 and upgraded_apt(apts[target_apt_idx], lineage_pinks.get(target_pink_id, 0)) < 7:
+        return None
+
+    # 1. Grandparent-to-Ace spark reality: ONLY p1/p2 OWN blues & pinks pass down to target Ace
+    gp_own_blues: dict[int, int] = defaultdict(int)
+    gp_own_pinks: dict[int, int] = defaultdict(int)
+    own_blue_score = 0.0
+    own_pink_score = 0.0
+    for par in (p1, p2):
+        ob = par.get("own_blues") or {}
+        op = par.get("own_pinks") or {}
+        par_b_stars = sum(ob.values())
+        if par_b_stars <= 1:
+            own_blue_score -= 10.0  # Strong penalty for 1★ own blue on an Ace's future grandparent
+        for k, v in ob.items():
+            gp_own_blues[k] += v
+            if k == target_blue_id:
+                own_blue_score += v * 11.0 + (8.0 if v >= 3 else 0.0)
+            else:
+                own_blue_score += v * (bw.get(k, 1.0) * 1.55) + (4.0 if v >= 3 else 0.0)
+        for k, v in op.items():
+            gp_own_pinks[k] += v
+            if k == target_pink_id:
+                own_pink_score += v * 8.5 + (4.0 if v >= 3 else 0.0)
+            elif k == surf_pink:
+                own_pink_score += v * 4.5
+            elif k == dist_pink:
+                own_pink_score += v * 5.0
+            elif k == style_pink:
+                own_pink_score += v * 1.5
+
+    # 2. Full-lineage CM white overlap (boosts white-spark generation odds on trainee)
+    w_weights = preset["white_weights"]
+    w1 = p1.get("white_groups", {})
+    w2 = p2.get("white_groups", {})
+    comb_w: dict[int, int] = defaultdict(int, w1)
+    for g, st in w2.items():
+        comb_w[g] += st
+    target_w_score = 0.0
+    matched_names = []
+    for g, w in sorted(w_weights.items(), key=lambda kv: -kv[1]):
+        st = comb_w.get(g, 0)
+        if st > 0:
+            overlap_bonus = (w * 0.75) if (w1.get(g, 0) > 0 and w2.get(g, 0) > 0) else 0.0
+            target_w_score += min(st, 8) * (w * 0.75) + overlap_bonus
+            matched_names.append(f"{catalog.factor_names.get(g, str(g))}({st}★)")
+    raw_white_score = (p1["whites_total"] + p2["whites_total"]) * 0.35
+
+    # 3. Dual affinity: (trainee with p1, p2) + (target Ace with trainee & p1/p2 as Ace's GPs)
+    trainee_aff = catalog.pair_base_affinity(trainee_ch, p1, p2)
+    ace_aff = 0
+    if ace_ch:
+        ace_aff = (
+            catalog.base_affinity(ace_ch, trainee_ch)
+            + catalog.base_affinity(ace_ch, p1["chara_id"]) // 2
+            + catalog.base_affinity(ace_ch, p2["chara_id"]) // 2
+            + catalog.base_affinity(trainee_ch, p1["chara_id"]) // 2
+            + catalog.base_affinity(trainee_ch, p2["chara_id"]) // 2
+        )
+        if co_ch:
+            ace_aff += catalog.base_affinity(trainee_ch, co_ch) // 2
+
+    if p1["saddles"] and p2["saddles"]:
+        shared_g1 = len(p1["saddles"] & p2["saddles"])
+        aff_score = trainee_aff * 0.35 + ace_aff * 0.45 + shared_g1 * 0.85 + (p1["wins"] + p2["wins"]) * 0.18
+    else:
+        shared_g1 = 0
+        api_aff = (p1["affinity_api"] or 0) + (p2["affinity_api"] or 0)
+        aff_score = trainee_aff * 0.35 + ace_aff * 0.45 + api_aff * 0.14 + (p1["wins"] + p2["wins"]) * 0.25
+
+    # 4. Aptitude Dilution Guard: penalize lineage pinks pushing non-target B/C aptitudes on trainee to A
+    diluted_apts: list[str] = []
+    for pk, a_idx in PINK_TO_APT_IDX.items():
+        if pk == target_pink_id:
+            continue
+        if apts[a_idx] < 7 and upgraded_apt(apts[a_idx], lineage_pinks.get(pk, 0)) >= 7:
+            diluted_apts.append(PINK_NAMES.get(pk, str(pk)))
+    dilution_pen = len(diluted_apts) * 14.0
+
+    total = own_blue_score + own_pink_score + target_w_score + raw_white_score + aff_score - dilution_pen
+
+    p1_own_str = f"{fmt_sparks(p1.get('own_blues') or {}, BLUE_NAMES) or '?'} / {fmt_sparks(p1.get('own_pinks') or {}, PINK_NAMES) or '?'}"
+    p2_own_str = f"{fmt_sparks(p2.get('own_blues') or {}, BLUE_NAMES) or '?'} / {fmt_sparks(p2.get('own_pinks') or {}, PINK_NAMES) or '?'}"
+    if p1.get("own_sparks_estimated"):
+        p1_own_str += " ~est"
+    if p2.get("own_sparks_estimated"):
+        p2_own_str += " ~est"
+
+    aff_lbl = f"TrAff:{trainee_aff} AceAff:{ace_aff}" if ace_ch else f"TrAff:{trainee_aff}"
+    ace_tag = f"->{catalog.uma_db[target_ace_cid][0]}" if (target_ace_cid and target_ace_cid in catalog.uma_db) else ""
+    detail = f"PARENT {cm_preset.upper()}{ace_tag} | Tgt:{BLUE_NAMES[target_blue_id]}/{PINK_NAMES[target_pink_id]} | {aff_lbl}"
+
+    return {
+        "score": round(total, 1),
+        "trainee": name,
+        "trainee_cid": trainee_cid,
+        "p1": p1,
+        "p2": p2,
+        "p1_own": p1_own_str,
+        "p2_own": p2_own_str,
+        "detail": detail,
+        "blues": fmt_sparks(gp_own_blues, BLUE_NAMES) or "None",
+        "pinks": fmt_sparks(gp_own_pinks, PINK_NAMES) or "None",
+        "stam_stars": gp_own_blues.get(2, 0),
+        "whites": p1["whites_total"] + p2["whites_total"],
+        "shared_g1": shared_g1,
+        "matched_whites": matched_names[:10],
+        "dilution_warnings": diluted_apts,
     }
 
 
@@ -2951,11 +3387,18 @@ def print_results_with_deck(
         return
     for idx, r in enumerate(rows[:top_n], start=1):
         print(f" {idx:2d}. [{r['score']:5.1f}] {r['trainee']:<24} | {r['detail']} | Wht:{r['whites']:2d} G1:{r['shared_g1']:2d}")
-        print(f"      P1: {r['p1']['label']} (W:{r['p1']['wins']}, Wht:{r['p1']['whites_total']})")
-        print(f"      P2: {r['p2']['label']} (W:{r['p2']['wins']}, Wht:{r['p2']['whites_total']})")
-        print(f"      Blue: [{r['blues']}] | Pink: [{r['pinks']}]")
+        if goal == "parent":
+            print(f"      P1: {r['p1']['label']} (OWN: {r.get('p1_own', '?')} | W:{r['p1']['wins']}, Wht:{r['p1']['whites_total']})")
+            print(f"      P2: {r['p2']['label']} (OWN: {r.get('p2_own', '?')} | W:{r['p2']['wins']}, Wht:{r['p2']['whites_total']})")
+            print(f"      Ace GP Sparks (OWN only): Blue [{r['blues']}] | Pink [{r['pinks']}]")
+            if r.get("dilution_warnings"):
+                print(f"      ⚠ Pink Dilution Risk (pushes non-target to A on {r['trainee']}): {', '.join(r['dilution_warnings'])}")
+        else:
+            print(f"      P1: {r['p1']['label']} (W:{r['p1']['wins']}, Wht:{r['p1']['whites_total']})")
+            print(f"      P2: {r['p2']['label']} (W:{r['p2']['wins']}, Wht:{r['p2']['whites_total']})")
+            print(f"      Blue: [{r['blues']}] | Pink: [{r['pinks']}]")
         if r.get("matched_whites"):
-            lbl = "Key Debuff Whites" if goal == "debuff" else ("Key TT Whites" if goal == "tt" else "Key CM Whites")
+            lbl = "Key Debuff Whites" if goal == "debuff" else ("Key TT Whites" if goal == "tt" else ("Lineage CM Whites" if goal == "parent" else "Key CM Whites"))
             print(f"      {lbl}: {', '.join(r['matched_whites'])}")
 
     top_row = rows[0]
@@ -3353,6 +3796,8 @@ def main(args):
                     lbl = f"{catalog.uma_db[cid][0]} — {CM_PRESETS[args.cm_preset]['label']} ({args.cm_style.title()})"
                 elif args.goal == "debuff":
                     lbl = f"{catalog.uma_db[cid][0]} — GM Debuffer ({args.debuff_role} / {args.debuff_focus})"
+                elif args.goal == "parent":
+                    lbl = f"{catalog.uma_db[cid][0]} — Parent White-Farmer ({args.cm_preset.upper()} {args.cm_style.title()})"
                 else:
                     eff_st = catalog.uma_db[cid][3] if args.tt_style == "auto" else args.tt_style
                     lbl = f"{catalog.uma_db[cid][0]} — GM TT6 {TT_SLOTS[sk][0]} ({eff_st.title()})"
@@ -3365,6 +3810,7 @@ def main(args):
         + (f" | FanPriority={args.fan_priority.upper()} (Min {args.min_fan_bonus}%)" if args.goal == "fan" else "")
         + (f" | Preset={args.cm_preset.upper()} Style={args.cm_style.upper()}" if args.goal == "cm" else "")
         + (f" | Role={args.debuff_role.upper()} Focus={args.debuff_focus.upper()} Track={args.cm_preset.upper()}" if args.goal == "debuff" else "")
+        + (f" | Preset={args.cm_preset.upper()} Style={args.cm_style.upper()} TargetBlue={args.parent_blue.upper()} TargetPink={args.parent_pink.upper()}" if args.goal == "parent" else "")
     )
 
     if args.goal == "debuff":
@@ -3490,6 +3936,111 @@ def main(args):
                 best_borrow, args.top, owned_supports, catalog, "cm", args.fan_priority, 0, 0, "med", args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow,
             )
 
+    elif args.goal == "parent":
+        def _resolve_catalog_uma(query: str, flag_name: str) -> int | None:
+            q = (query or "").strip().lower()
+            if not q:
+                return None
+            if q.isdigit():
+                q_int = int(q)
+                if q_int in catalog.uma_db:
+                    return q_int
+                for cid in catalog.uma_db:
+                    if cid // 100 == q_int:
+                        return cid
+            exact = [cid for cid, meta in catalog.uma_db.items() if meta[0].lower() == q]
+            if exact:
+                return exact[0]
+            sub = [cid for cid, meta in catalog.uma_db.items() if q in meta[0].lower()]
+            if sub:
+                return sorted(sub)[0]
+            raise SystemExit(f"No Uma in catalog matched {flag_name} '{query}'.")
+
+        target_ace_cid = _resolve_catalog_uma(args.target_ace, "--target-ace")
+        co_parent_cid = _resolve_catalog_uma(args.co_parent, "--co-parent")
+        preset = CM_PRESETS[args.cm_preset]
+        bw = preset["blue_weights"]
+        ww = preset["white_weights"]
+        tgt_b = PARENT_BLUE_MAP[args.parent_blue] if args.parent_blue != "auto" else max(bw.items(), key=lambda kv: kv[1])[0]
+        tgt_p = PARENT_PINK_MAP[args.parent_pink] if args.parent_pink != "auto" else preset["dist_pink"]
+        ace_ch = (target_ace_cid // 100) if target_ace_cid else 0
+        co_ch = (co_parent_cid // 100) if co_parent_cid else 0
+
+        def own_parent_key(v: dict) -> float:
+            if (ace_ch and v["chara_id"] == ace_ch) or (co_ch and v["chara_id"] == co_ch):
+                return -9999.0
+            ob = v.get("own_blues") or {}
+            op = v.get("own_pinks") or {}
+            b_sc = ob.get(tgt_b, 0) * 11.0 + sum(st * bw.get(k, 1.0) * 1.5 for k, st in ob.items() if k != tgt_b)
+            if sum(ob.values()) <= 1:
+                b_sc -= 10.0
+            p_sc = op.get(tgt_p, 0) * 8.5 + op.get(preset["surface_pink"], 0) * 4.0
+            w_sc = sum(min(v.get("white_groups", {}).get(g, 0), 8) * w * 0.7 for g, w in ww.items())
+            aff_b = (catalog.base_affinity(ace_ch, v["chara_id"]) * 0.4) if ace_ch else 0.0
+            return b_sc + p_sc + w_sc + aff_b + v["whites_total"] * 0.35 + v["wins"] * 0.18
+
+        eligible_vets = [v for v in vets if v["chara_id"] not in ({ace_ch, co_ch} - {0})]
+        own_pool = stratified_pool(eligible_vets, own_parent_key, per_chara=10)
+
+        ace_hdr = f" -> ACE {catalog.uma_db[target_ace_cid][0].upper()}" if target_ace_cid else ""
+        co_hdr = f" (EXCL CO-PARENT {catalog.uma_db[co_parent_cid][0].upper()})" if co_parent_cid else ""
+
+        if args.source in ("own", "both"):
+            best_own = []
+            for cid in owned_cids:
+                combos = [
+                    r
+                    for i in range(len(own_pool))
+                    for j in range(i + 1, len(own_pool))
+                    if (
+                        r := score_parent_combo(
+                            catalog, cid, args.cm_preset, args.cm_style, own_pool[i], own_pool[j],
+                            target_ace_cid=target_ace_cid, co_parent_cid=co_parent_cid,
+                            parent_blue=args.parent_blue, parent_pink=args.parent_pink,
+                        )
+                    )
+                ]
+                combos.sort(key=lambda x: -x["score"])
+                best_own.extend(combos[: (args.top if len(owned_cids) == 1 else 1)])
+            best_own.sort(key=lambda x: -x["score"])
+            print_results_with_deck(
+                f"PARENT FARMING [{args.cm_preset.upper()}{ace_hdr}{co_hdr}] — OWN LEGACIES ONLY",
+                best_own, args.top, owned_supports, catalog, "parent", args.fan_priority, 0, 0, "med",
+                args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow,
+            )
+
+        if args.source in ("borrow", "both"):
+            borrow_targets = owned_cids if len(owned_cids) <= 3 else owned_cids[:3]
+            best_borrow = []
+            for cid in borrow_targets:
+                borrows = fetch_umamoe_borrows(
+                    catalog, cid, goal="parent", tt_slot="med",
+                    cm_preset=args.cm_preset, cm_style=args.cm_style,
+                    target_ace_cid=target_ace_cid, co_parent_cid=co_parent_cid,
+                    parent_blue=args.parent_blue, parent_pink=args.parent_pink,
+                    data_dir=data_dir, max_followers=args.max_followers, debug_api=args.debug_api,
+                )
+                combos = [
+                    r
+                    for p1 in own_pool
+                    for b in borrows
+                    if (
+                        r := score_parent_combo(
+                            catalog, cid, args.cm_preset, args.cm_style, p1, b,
+                            target_ace_cid=target_ace_cid, co_parent_cid=co_parent_cid,
+                            parent_blue=args.parent_blue, parent_pink=args.parent_pink,
+                        )
+                    )
+                ]
+                combos.sort(key=lambda x: -x["score"])
+                best_borrow.extend(combos[: (args.top if len(borrow_targets) == 1 else 3)])
+            best_borrow.sort(key=lambda x: -x["score"])
+            print_results_with_deck(
+                f"PARENT FARMING [{args.cm_preset.upper()}{ace_hdr}{co_hdr}] — 1 OWN + 1 LIVE UMA.MOE BORROW",
+                best_borrow, args.top, owned_supports, catalog, "parent", args.fan_priority, 0, 0, "med",
+                args.cm_preset, args.cm_style, args.debuff_role, args.debuff_focus, allow_sup_borrow,
+            )
+
     else:
         slots = list(TT_SLOTS.keys()) if args.tt_slot == "all" else [args.tt_slot]
         style_tag = f" / {args.tt_style.upper()}" if args.tt_style != "auto" else ""
@@ -3561,7 +4112,11 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Universal Umamusume Trainee + Legacy + Support Deck Optimizer")
     p.add_argument("--data-dir", default=".", help="Directory containing umadump JSONs (card_data.json, trained_chara_data.json, support_card_data.json)")
     p.add_argument("--master-mdb", default="", help="Optional path to Umamusume master.mdb (auto-detected if omitted)")
-    p.add_argument("--goal", choices=["fan", "tt", "cm", "debuff"], default="debuff", help="'debuff' = GM Debuffer, 'cm' = GM CM Ace, 'fan' = MANT Fan Farming, 'tt' = Grand Masters TT6")
+    p.add_argument("--goal", choices=["fan", "tt", "cm", "debuff", "parent"], default="debuff", help="'debuff' = GM Debuffer, 'cm' = GM CM Ace, 'parent' = CM Parent Farming, 'fan' = MANT Fan Farming, 'tt' = Grand Masters TT6")
+    p.add_argument("--target-ace", default="", help="Target Ace Uma name/ID for --goal parent (e.g. 'mr. c.b.')")
+    p.add_argument("--co-parent", default="", help="Optional planned co-parent name/ID alongside --trainee for --goal parent (e.g. 'mejiro dober'), excluded from parents")
+    p.add_argument("--parent-blue", choices=["auto", "spd", "sta", "pow", "gut", "wit"], default="auto", help="Target OWN blue spark on p1/p2 for --goal parent ('auto' uses top blue from --cm-preset)")
+    p.add_argument("--parent-pink", choices=["auto", "turf", "dirt", "sprint", "mile", "med", "long"], default="auto", help="Target OWN pink spark on p1/p2 for --goal parent ('auto' uses dist_pink from --cm-preset)")
     p.add_argument("--debuff-role", choices=["front-drop", "end-drop", "standard"], default="end-drop", help="Debuffer positioning role (penalizes Front pinks on front-drop, End pinks on end-drop, boosts Intense Gaze on end-drop)")
     p.add_argument("--debuff-focus", choices=["speed", "stamina", "both"], default="speed", help="Debuff type priority: 'speed' (Dominator + Hesitants), 'stamina' (Murmur/Flustered/Subdued), or 'both'")
     p.add_argument("--cm-preset", choices=list(CM_PRESETS.keys()), default="cm23", help="CM preset for --goal cm / track distance for --goal debuff (cm23 = 2000m Med, cm24 = 3200m Long)")

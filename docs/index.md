@@ -11,4 +11,5 @@ support decks, and account-wide Team Trials rosters from `umadump` exports.
   installation, data setup, examples, and CLI flags.
 
 The optimizer supports Grand Masters Team Trials (TT6), Champions Meeting
-presets, Grand Masters debuff builds, and Trackblazer fan farming.
+aces and parent-farming runs (`--goal parent`), Grand Masters debuff builds,
+and Trackblazer fan farming.

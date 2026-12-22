@@ -56,7 +56,7 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # Version & GitHub Self-Updater Configuration
 # ---------------------------------------------------------------------------
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 GITHUB_REPO = "stellarica/uma-legacy-optimizer"
 SCRIPT_ASSET_NAME = "uma_legacy_optimizer.py"
 UPDATE_CHECK_TTL_SECONDS = 24 * 60 * 60
@@ -308,24 +308,127 @@ CM_PRESETS: dict[str, dict[str, Any]] = {
         "dist_idx": 5,
         "is_long": True,
         "blue_weights": {2: 5.0, 3: 4.0, 1: 2.8, 5: 1.8, 4: 1.5},
+        # Kyoto 3200m late-race starts on Straight 3 (2133m), 167m BEFORE Corner 3, so corner-trigger
+        # accel uniques (Mejiro Ryan 102701, Mejiro Dober 105901, OG Seiun Sky 102001) are excluded.
+        # All card_ids verified against master.mdb (card_data + skill_set unique skill names).
         "parent_uniques": {
-            "end":   {100701: 18, 101701: 18, 100601: 16, 100101: 14, 101601: 14, 102701: 12},
-            "late":  {101701: 18, 100601: 16, 101601: 16, 100101: 14, 102701: 14},
-            "pace":  {101301: 18, 100601: 16, 101601: 16, 101502: 16, 104501: 14},
-            "front": {102001: 28, 106801: 26, 101502: 16, 102602: 14},
+            "front": {
+                106801: 30,  # Kitasan Black (Victory Cheer!)
+                102002: 28,  # Seiun Sky [Soirée des Chatons] (Break It Down!)
+                102602: 18,  # Mihono Bourbon [CODE: ICING] (Operation Cacao)
+                101501: 14,  # T.M. Opera O (This Dance Is for Vittoria!)
+                101502: 14,  # T.M. Opera O [New Year] (Barcarole of Blessings)
+                102401: 12,  # Mayano Top Gun (Flashy☆Landing)
+            },
+            "pace": {
+                100101: 22,  # Special Week (Shooting Star)
+                101501: 18,  # T.M. Opera O
+                101502: 18,  # T.M. Opera O [New Year]
+                100601: 16,  # Oguri Cap (Triumphant Pulse)
+                101601: 16,  # Narita Brian (Shadow Break)
+                100302: 14,  # Tokai Teio [Beyond the Horizon] (Certain Victory)
+                106701: 14,  # Satono Diamond (Eternal Encompassing Shine)
+                104501: 12,  # Super Creek (Pure Heart)
+                102602: 12,  # Mihono Bourbon [CODE: ICING]
+            },
+            "end": {
+                100101: 20,  # Special Week
+                101501: 18,  # T.M. Opera O
+                101502: 18,  # T.M. Opera O [New Year]
+                101701: 18,  # Symboli Rudolf (Behold Thine Emperor's Divine Might)
+                100601: 16,  # Oguri Cap
+                101601: 16,  # Narita Brian
+                100302: 14,  # Tokai Teio [Beyond the Horizon]
+                106701: 14,  # Satono Diamond
+                100701: 14,  # Gold Ship (Anchors Aweigh!)
+                101102: 10,  # Grass Wonder [Saintly Jade Cleric] (Superior Heal — recovery option)
+            },
+            "late": {
+                100101: 20, 101501: 18, 101502: 18, 101701: 18, 100601: 16,
+                101601: 16, 100302: 14, 106701: 14, 100701: 14, 101102: 10,
+            },
         },
         "borrow_parents": {
-            "end":   [100701, 101701, 100601, 101601, 100101, 102701],
-            "late":  [101701, 100601, 101601, 100101, 102701],
-            "pace":  [101301, 100601, 101601, 101502, 104501],
-            "front": [102001, 106801, 101502, 102602],
+            "front": [106801, 102002, 102602, 101501, 101502, 102401],
+            "pace":  [100101, 101501, 101502, 100601, 101601, 100302, 106701, 104501, 102602],
+            "end":   [100101, 101501, 101502, 101701, 100601, 101601, 100302, 106701, 100701, 101102],
+            "late":  [100101, 101501, 101502, 101701, 100601, 101601, 100302, 106701, 100701, 101102],
         },
+        # Universal + Kyoto 3200m track whites (factor_id // 100, verified in text_data category 147)
         "white_weights": {
-            20055: 6.5, 20159: 4.5, 20161: 4.0, 20046: 4.0, 20115: 5.0, 20114: 4.5,
-            20146: 4.5, 20145: 4.0, 20001: 4.0, 20017: 4.0, 20015: 3.5, 20051: 3.5, 30005: 4.5,
+            20118: 6.0,  # Long Corners ○
+            20117: 5.5,  # Long Straightaways ○
+            20255: 5.5,  # High Speed (Divine Speed discount)
+            20035: 5.0,  # Corner Recovery ○
+            20038: 4.5,  # Straightaway Recovery
+            20159: 4.5,  # Uma Stan
+            20075: 4.0,  # Inside Scoop
+            20201: 4.0,  # Feature Act
+            20049: 4.0,  # Nimble Navigator
+            20161: 4.0,  # Tail Held High
+            20001: 4.0,  # Right-Handed ○
+            20017: 4.0,  # Spring Runner ○
+            20006: 4.0,  # Kyoto Racecourse ○
+            20166: 3.5,  # Playtime's Over!
+            20015: 3.5,  # Firm Conditions ○
+            20033: 3.5,  # Corner Adept ○
+            20051: 3.5,  # Homestretch Haste
+            20046: 3.5,  # Ramp Up
+            20036: 3.0,  # Straightaway Adept
+            20013: 3.0,  # Standard Distance ○ (3200m is a multiple of 400m)
+            20157: 3.0,  # Triple 7s
+            30005: 4.5,  # Grandmasters (scenario factor)
+            30001: 2.5,  # URA Finale (scenario factor)
+        },
+        # Style-specific whites, merged over white_weights by get_cm_white_weights() (max on overlap)
+        "style_white_weights": {
+            "end": {
+                20064: 6.5,  # Straightaway Spurt (Encroaching Shadow discount)
+                20202: 5.5,  # Early Start (Daring Strike discount)
+                20249: 5.0,  # Sharp Steps (Razor-Sharp Steps discount)
+                20146: 5.0,  # End Closer Corners ○
+                20145: 4.5,  # End Closer Straightaways ○
+            },
+            "pace": {
+                20248: 6.5,  # My True Strength (Beast Mode discount)
+                20190: 5.0,  # Head-On (Neck and Neck discount)
+                20132: 5.0,  # Pace Chaser Corners ○
+                20131: 4.5,  # Pace Chaser Straightaways ○
+                20134: 4.5,  # Straight Descent (Determined Descent discount)
+            },
+            "late": {
+                20242: 6.0,  # Scramble (Claw Forward discount)
+                20060: 5.5,  # Slick Surge (On Your Left! discount)
+                20245: 5.5,  # Pedal to the Metal (Top Gear discount)
+                20139: 5.0,  # Late Surger Corners ○
+                20138: 4.5,  # Late Surger Straightaways ○
+                20215: 4.0,  # Full Throttle (Keep Going! discount)
+                20059: 4.0,  # Position Pilfer
+                20061: 4.0,  # Outer Swell
+            },
+            "front": {
+                20160: 5.5,  # Groundwork (gold of Solid Preparation)
+                20125: 5.0,  # Front Runner Corners ○
+                20124: 4.5,  # Front Runner Straightaways ○
+                20053: 4.5,  # Early Lead
+                20126: 4.5,  # Dodging Danger
+                20045: 4.0,  # Prudent Positioning
+                20054: 4.0,  # Fast-Paced
+                21005: 4.0,  # Ignited Spirit WIT
+            },
         },
     },
 }
+
+
+def get_cm_white_weights(cm_preset: str, cm_style: str) -> dict[int, float]:
+    """Return the preset's white_weights merged with its optional style_white_weights[cm_style] (max on overlap)."""
+    preset = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])
+    merged: dict[int, float] = dict(preset["white_weights"])
+    for g, w in preset.get("style_white_weights", {}).get(cm_style, {}).items():
+        merged[g] = max(merged.get(g, 0.0), w)
+    return merged
+
 
 # ---------------------------------------------------------------------------
 # General Fallback Game Reference Tables (used ONLY when master.mdb is absent
@@ -426,6 +529,10 @@ FALLBACK_SUPPORT_DB: dict[int, dict[str, Any]] = {
 FALLBACK_BORROWS_FAN = [30054, 30086, 30010, 30020, 30107, 30028, 30016]
 FALLBACK_BORROWS_TT = [30028, 30134, 30137, 30016, 30053, 30063, 30099, 30112, 30130, 30126, 30120, 30032, 30034]
 FALLBACK_BORROWS_GM = [30028, 30077, 30134, 30137, 30101, 30107, 30010, 30097, 30016, 30086]
+# Key Long CM SSR borrows (verified in master.mdb support_card_data + single_mode_hint_gain):
+# Super Creek Stam, Mejiro McQueen Stam (Kyoto/Inside Scoop), Narita Brian Pow (My True Strength),
+# Ikuno Dictus Stam, Rice Shower Pow, Admire Vega Pow, Kitasan Black Spd, Mejiro Ramonu Wit, Progenitors Grp
+FALLBACK_BORROWS_GM_LONG = [30016, 30022, 30123, 30099, 30034, 30077, 30028, 30134, 30137]
 FALLBACK_BORROWS_DEBUFF = [30137, 30114, 30054, 30090, 30023, 30040]
 
 
@@ -785,6 +892,7 @@ class GameCatalog:
         tt_slot: str = "mile",
         tt_style: str = "auto",
         cm_preset: str = "cm23",
+        cm_style: str = "end",
     ) -> list[dict[str, Any]]:
         if goal == "debuff":
             seen: dict[int, dict[str, Any]] = {}
@@ -802,7 +910,12 @@ class GameCatalog:
 
         if goal == "cm":
             seen = {}
-            for sid in FALLBACK_BORROWS_GM:
+            prio_ids = list(FALLBACK_BORROWS_GM)
+            if CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"]).get("is_long"):
+                prio_ids += [sid for sid in FALLBACK_BORROWS_GM_LONG if sid not in prio_ids]
+            for sid in prio_ids:
+                if sid not in self.support_meta and sid not in FALLBACK_SUPPORT_DB:
+                    continue
                 meta = FALLBACK_SUPPORT_DB.get(sid)
                 ch = self.support_meta[sid]["chara"] if sid in self.support_meta else (meta["chara"] if meta else -1)
                 if ch != trainee_chara:
@@ -819,7 +932,7 @@ class GameCatalog:
 
         if goal == "parent":
             seen = {}
-            ww = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])["white_weights"]
+            ww = get_cm_white_weights(cm_preset, cm_style)
             for sid in FALLBACK_BORROWS_GM:
                 meta = FALLBACK_SUPPORT_DB.get(sid)
                 ch = self.support_meta[sid]["chara"] if sid in self.support_meta else (meta["chara"] if meta else -1)
@@ -1032,7 +1145,7 @@ def recommend_support_deck(
         eff_tt_style = catalog.uma_db[trainee_cid][3]
 
     borrow_pool = (
-        catalog.get_borrow_support_pool(goal, t_chara, tt_slot=tt_slot, tt_style=eff_tt_style, cm_preset=cm_preset)
+        catalog.get_borrow_support_pool(goal, t_chara, tt_slot=tt_slot, tt_style=eff_tt_style, cm_preset=cm_preset, cm_style=cm_style)
         if allow_borrow
         else []
     )
@@ -1148,7 +1261,7 @@ def recommend_support_deck(
     if goal == "parent":
         # Parent White-Spark Hint-Farming Deck Recommender:
         # Maximizes unique coverage of target CM white_weights + Hint Lv/Freq + enough Spd/Wit/TE to hit SS & win G1s
-        ww = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])["white_weights"]
+        ww = get_cm_white_weights(cm_preset, cm_style)
         target_white_keys = {g for g in ww if g < 30000}
 
         def card_parent_value(c: dict[str, Any]) -> float:
@@ -1342,11 +1455,20 @@ def recommend_support_deck(
 
     if goal == "cm":
         preset = CM_PRESETS[cm_preset]
-        if preset["is_long"]:
+        is_long = bool(preset["is_long"])
+        # High legacy Stam or built-in dual heals (e.g., Base Super Creek, who also can't equip her own SSR Stam)
+        long_stam_covered = legacy_stam_stars >= 9 or trainee_cid in TT_LONG_DUAL_HEAL_CIDS
+        if is_long:
             templates = [
                 ("GM Long (2 Spd / 2 Wit / 1 Grp / 1 Stam)", {0: 2, 4: 2, 6: 1, 1: 1}),
                 ("GM Long (2 Spd / 1 Wit / 1 Grp / 2 Stam)", {0: 2, 4: 1, 6: 1, 1: 2}),
+                ("GM Long Hybrid (2 Spd / 1 Wit / 1 Grp / 1 Stam / 1 Pow)", {0: 2, 4: 1, 6: 1, 1: 1, 2: 1}),
             ]
+            if long_stam_covered:
+                templates += [
+                    ("GM Long High-Stam (2 Spd / 2 Wit / 1 Grp / 1 Pow)", {0: 2, 4: 2, 6: 1, 2: 1}),
+                    ("GM Long Dual-Heal (2 Spd / 2 Wit / 1 Grp / 1 Guts)", {0: 2, 4: 2, 6: 1, 3: 1}),
+                ]
         else:
             templates = [
                 ("GM Standard (2 Spd / 2 Wit / 1 Grp / 1 Pow)",  {0: 2, 4: 2, 6: 1, 2: 1}),
@@ -1389,6 +1511,22 @@ def recommend_support_deck(
                     synergy += 6.0
                 if 20037 in ids:
                     synergy += 7.0
+
+            if is_long:
+                if 30016 in ids and t_chara != 1045:
+                    synergy += 12.0  # Super Creek Stam (Corner Recovery ○, Firm, Homestretch Haste)
+                if 30099 in ids:
+                    synergy += 10.0  # Ikuno Dictus Stam (up to 20% TE, Position Pilfer, LS Corners)
+                if 30034 in ids:
+                    synergy += 10.0  # Rice Shower Pow (Kyoto Racecourse ○, Straight Descent)
+                if cm_style == "pace":
+                    if 30022 in ids:
+                        synergy += 12.0  # Mejiro McQueen Stam (Kyoto Racecourse ○, Inside Scoop)
+                    if 30123 in ids:
+                        synergy += 16.0  # Narita Brian Pow (My True Strength hint)
+                stam_cnt = sum(1 for c in cards6 if c["type"] == 1)
+                if stam_cnt == 0 and not long_stam_covered:
+                    synergy -= 15.0
 
             score = tot_gm + tot_te * 0.9 + tot_rb * 0.4 + synergy
             ordered = sorted(cards6, key=lambda c: (-c.get("hint_lv", 0), c["is_borrow"], c["type"], -c["gm"]))
@@ -1905,7 +2043,7 @@ def fetch_umamoe_borrows(
             excluded_charas.add(co_chara)
 
         preset = CM_PRESETS.get(cm_preset, CM_PRESETS["cm23"])
-        ww = preset["white_weights"]
+        ww = get_cm_white_weights(cm_preset, cm_style)
         opt_white_ids = [str(g) for g in sorted((g for g in ww if g < 30000), key=lambda x: -ww[x])[:6]]
 
         cand_pids: list[int] = []
@@ -2229,7 +2367,7 @@ def score_cm_combo(catalog: GameCatalog, trainee_cid: int, cm_preset: str, cm_st
     uniq_map = preset["parent_uniques"].get(cm_style, {})
     uniq_score = uniq_map.get(p1["card_id"], 0) + uniq_map.get(p2["card_id"], 0)
 
-    w_weights = preset["white_weights"]
+    w_weights = get_cm_white_weights(cm_preset, cm_style)
     comb_w: dict[int, int] = defaultdict(int, p1.get("white_groups", {}))
     for g, st in p2.get("white_groups", {}).items():
         comb_w[g] += st
@@ -2345,7 +2483,7 @@ def score_parent_combo(
                 own_pink_score += v * 1.5
 
     # 2. Full-lineage CM white overlap (boosts white-spark generation odds on trainee)
-    w_weights = preset["white_weights"]
+    w_weights = get_cm_white_weights(cm_preset, cm_style)
     w1 = p1.get("white_groups", {})
     w2 = p2.get("white_groups", {})
     comb_w: dict[int, int] = defaultdict(int, w1)
@@ -3898,7 +4036,7 @@ def main(args):
         preset = CM_PRESETS[args.cm_preset]
         bw = preset["blue_weights"]
         dp = preset["dist_pink"]
-        ww = preset["white_weights"]
+        ww = get_cm_white_weights(args.cm_preset, args.cm_style)
         umap = preset["parent_uniques"].get(args.cm_style, {})
 
         def own_cm_key(v: dict) -> float:
@@ -3960,7 +4098,7 @@ def main(args):
         co_parent_cid = _resolve_catalog_uma(args.co_parent, "--co-parent")
         preset = CM_PRESETS[args.cm_preset]
         bw = preset["blue_weights"]
-        ww = preset["white_weights"]
+        ww = get_cm_white_weights(args.cm_preset, args.cm_style)
         tgt_b = PARENT_BLUE_MAP[args.parent_blue] if args.parent_blue != "auto" else max(bw.items(), key=lambda kv: kv[1])[0]
         tgt_p = PARENT_PINK_MAP[args.parent_pink] if args.parent_pink != "auto" else preset["dist_pink"]
         ace_ch = (target_ace_cid // 100) if target_ace_cid else 0

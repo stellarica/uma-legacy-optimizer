@@ -96,6 +96,31 @@ Skill Pt Bonus, Race Bonus, stat value, and scenario/mode synergy. The deck is
 a recommendation based on owned cards and the optional support borrow, not a
 simulation of training outcomes.
 
+**Style-aware whites.** A preset may define an optional `style_white_weights`
+dict keyed by `end`/`pace`/`late`/`front`. `get_cm_white_weights(preset, style)`
+merges it over `white_weights` (max weight on overlap) and is used for pair
+scoring, own-pool ranking, `uma.moe` borrow queries, and the parent deck in both
+the CLI and the Web UI. `cm24` uses it: universal + Kyoto 3200m whites (Long
+Corners/Straightaways ○, High Speed, Corner/Straightaway Recovery, Kyoto,
+Right-Handed, Spring, Firm, Standard Distance, Grandmasters, …) plus per-style
+whites, for example Straightaway Spurt / Early Start / End Closer Corners for End
+and My True Strength / Head-On / Pace Chaser Corners for Pace. `cm23` has no
+`style_white_weights` and behaves as before. `cm24` parent uniques leave out
+corner-triggered accel parents (Mejiro Ryan, Mejiro Dober, base Seiun Sky)
+because the Kyoto 3200m late race starts on a straight, 167m before Corner 3.
+
+**Long deck templates (`is_long`).** Long presets compare
+`2 Spd / 2 Wit / 1 Grp / 1 Stam`, `2 Spd / 1 Wit / 1 Grp / 2 Stam`, and the Hybrid
+`2 Spd / 1 Wit / 1 Grp / 1 Stam / 1 Pow`. With 9★+ legacy Stamina, or for a
+dual-heal Uma such as base Super Creek, `2 Spd / 2 Wit / 1 Grp / 1 Pow` and
+`2 Spd / 2 Wit / 1 Grp / 1 Guts` are also considered. The borrow pool adds the
+key Long SSRs (Super Creek Stam, Mejiro McQueen Stam, Narita Brian Pow, Ikuno
+Dictus Stam, Rice Shower Pow, Admire Vega Pow, Kitasan Black Spd, Mejiro Ramonu,
+Progenitors). Synergy rewards Super Creek Stam (not for Super Creek herself),
+Ikuno Dictus Stam, and Rice Shower Pow; for Pace it also rewards Mejiro McQueen
+Stam and Narita Brian Pow (My True Strength hint). Decks with no Stamina card
+get a small penalty unless legacy Stamina or dual heals already cover it.
+
 ## CM Parent Farming (`--goal parent`)
 
 `--goal parent` optimizes parent selection and a white-spark hint-farming deck
@@ -125,7 +150,7 @@ output with `~est` as a reminder to verify in-game.
 ### Parent white-farming support deck
 
 The `--goal parent` deck recommender ranks 6-card decks by unique coverage of
-the preset's skill `white_weights` (`2.8 × weight` for first source, `+0.45 × weight`
+the preset's style-aware skill whites (`get_cm_white_weights`; `2.8 × weight` for first source, `+0.45 × weight`
 for a second source), Hint Level (`×2.4`) and Hint Frequency (`×0.09`), plus
 Progenitors (`+32`), Mejiro Ramonu (`+20`), and balanced Speed/Wit counts
 (`1–2` each) so the trainee can still clear SS rank and win G1s cleanly.

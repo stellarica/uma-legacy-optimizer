@@ -464,7 +464,7 @@ def run_optimizer(params: dict[str, Any]) -> dict[str, Any]:
         co_parent_cid = _resolve_catalog_uma(catalog, co_parent, "--co-parent")
         preset = opt.CM_PRESETS[cm_preset]
         bw = preset["blue_weights"]
-        ww = preset["white_weights"]
+        ww = opt.get_cm_white_weights(cm_preset, cm_style)
         tgt_b = opt.PARENT_BLUE_MAP[parent_blue] if parent_blue != "auto" else max(bw.items(), key=lambda kv: kv[1])[0]
         tgt_p = opt.PARENT_PINK_MAP[parent_pink] if parent_pink != "auto" else preset["dist_pink"]
         ace_ch = (target_ace_cid // 100) if target_ace_cid else 0
@@ -538,7 +538,8 @@ def run_optimizer(params: dict[str, Any]) -> dict[str, Any]:
 
     elif goal == "cm":
         preset = opt.CM_PRESETS[cm_preset]
-        bw, dp, ww = preset["blue_weights"], preset["dist_pink"], preset["white_weights"]
+        bw, dp = preset["blue_weights"], preset["dist_pink"]
+        ww = opt.get_cm_white_weights(cm_preset, cm_style)
         umap = preset["parent_uniques"].get(cm_style, {})
 
         def own_cm_key(v: dict) -> float:
